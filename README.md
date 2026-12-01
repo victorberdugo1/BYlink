@@ -65,6 +65,8 @@ The experiment also highlights an important distinction: the cost of generating 
 
 The estimates use a heuristic of approximately 3.0–3.5 characters per token for code and technical text.
 
+These figures were taken with the original 1,392-byte BYGL 2 prompt. The current prompt is larger; see `docs/TESTING_AND_LLM_WORKFLOW.md`.
+
 The C++ figures represent estimated generated output only. Its generation instructions must also be counted before a complete comparison can be established.
 
 ### Why does BYGL require less generated code?

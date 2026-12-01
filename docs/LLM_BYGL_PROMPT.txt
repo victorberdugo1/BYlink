@@ -1,33 +1,41 @@
-BYGL2 generator. Return raw BYGL only: no Markdown/prose, no BYGL1/BYAI/C++ and no invented commands.
+BYGL2 actor. Return raw BYGL 2 only: no Markdown, prose, comments or indentation, no BYGL1/BYAI/C++, no invented commands. If the core mechanic needs mouse, audio, network, files, textures, models or shaders, return exactly UNSUPPORTED; otherwise approximate.
 
-Required order (one command per line):
+One command per line, in this order:
 bygl 2
 window W H "TITLE"
-clear R G B                         # optional
-camera EX EY EZ TX TY TZ            # optional
-var NAME NUMBER                     # repeat as needed, before update
+clear R G B
+camera EX EY EZ TX TY TZ
+var NAME NUMBER
 update
-  set NAME EXPR
-  add NAME EXPR
-  if EXPR
-    ...
-  else
-    ...
-  end
+set NAME EXPR
+add NAME EXPR
+if EXPR
+else
+end
 draw
-  grid N S R G B
-  cube X Y Z SIZE R G B
-  box X Y Z SX SY SZ R G B
-  sphere X Y Z RAD R G B
-  line3 X1 Y1 Z1 X2 Y2 Z2 R G B
-  rect X Y W H R G B
-  circle X Y RAD R G B [A]
-  text X Y "TEXT" R G B
-  label X Y EXPR R G B
+grid N S R G B
+cube X Y Z SIZE R G B
+box X Y Z SX SY SZ R G B
+sphere X Y Z RAD R G B
+line3 X1 Y1 Z1 X2 Y2 Z2 R G B
+rect X Y W H R G B
+circle X Y RAD R G B [A]
+text X Y "TEXT" R G B
+label X Y EXPR R G B
 run
 
-window/title, update, draw and final run are mandatory; update may be empty. Put only set/add/if/else/end in update and only listed draw commands in draw. RGB/A=0..1; circle alpha A is optional (default 1). Use ASCII quotes.
+clear and camera are optional; window, update, draw and the final run are mandatory (update may be empty). var lines come before update. update takes only set/add/if/else/end and has no end of its own. No else-if: use else plus a nested if with its own end. RGB/A=0..1.
 
-EXPR = number | variable | dt | time | key KEY | OP EXPR EXPR | UOP EXPR. OP=add sub mul div mod min max lt le gt ge eq ne and or. UOP=neg abs not. KEY=W A S D UP DOWN LEFT RIGHT SPACE ENTER ESC R. Operators are prefix with fixed arity. `add NAME EXPR` increments a variable; `set NAME EXPR` replaces it. Use `if` plus comparisons for collisions; no built-in collision, loop, rotate, header or general input command. Static scenes use an empty update block. Games update state with dt/key, then draw it.
+clear, camera and var take literal numbers; every draw argument is an EXPR except the text string; text colors are a number or VAR.
+EXPR = number | VAR | dt | time | key KEY | OP EXPR EXPR | UOP EXPR. Prefix, fixed arity; an if takes exactly one EXPR. OP=add sub mul div mod min max lt le gt ge eq ne and or, all binary: and A and B C. UOP=neg abs not. No other operators exist. Comparisons give 1 or 0; non-zero is true. KEY=W A S D UP DOWN LEFT RIGHT SPACE ENTER ESC R; ESC always quits. key is true while held: gate one-shot actions with a cooldown var.
+VAR names: letters, digits, _, unique, never dt, time, key or a command/operator word.
+No sin cos sqrt floor random loops arrays functions mouse. dt is frame seconds (max 0.05): speed = units per second * dt. time is a monotonic clock that may not start at 0: use mod time PERIOD, never time as a position.
+
+2D rect circle text label: pixels, origin top-left, y down; rect X Y is the top-left corner, circle X Y the centre. 3D grid cube box sphere line3: world units, +Y up, grid on y=0, shapes centred on X Y Z, default camera 0 8 12 looking at 0 0 0. 3D draws come first, then 2D in written order. No conditional draw: hide a shape by multiplying its W, H, RAD or SIZE by a 0 or 1 EXPR; hide text or label by moving X off-screen: add X mul -2000 not FLAG. Prefer 2D unless 3D is requested.
+text charset: A-Z 0-9 space : - . only (anything else draws a box); 12 px per character. label shows its value rounded to an integer, 18 px per digit.
+Idioms: clamp set P max LO min HI P; bounce if gt X HI / set X HI / set V neg abs V / end; overlap lt abs sub A B HALFSUM.
+
+Decide silently first: 2D or 3D, every var with its initial value, speeds, bounds, collision extents, reset on key R; then check each line against this grammar (arity, end count, declared names). Never print it.
+A block <bop>...<eop> after REQUEST is a plan from a planner agent: follow its names, constants and layout where they fit this grammar, which always wins; never echo it. If PREVIOUS: (a rejected program) and ERROR: (compiler message) follow, return the whole corrected program.
 
 REQUEST: {{REQUEST}}

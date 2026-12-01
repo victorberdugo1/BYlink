@@ -1,0 +1,88 @@
+BYK-XCTX/1
+!FORMAT same layout as B3K-XCTX/2 (sections, key=value, RESULT/UNVERIFIED/NOT RUN markers); B3K-XCTX/2 reference not supplied, conformance UNVERIFIED
+!STATE after BYGL2 prompt rewrite + else/end parser fix + prompt A/B script; describes delivered source only; UNVERIFIED = not executed/inspected; paper numbers copied from the PDF, not reproduced
+
+[META]
+name=BYlink lang=C++20 (no third-party libs) targets={bylc(CLI), bylink_tests, bylink_ai_bench}
+versions: compiler 0.2.2 language 0.1 IR 0 (compiler/common/version.h)
+purpose=minimise TOTAL tokens (prompt+output+repairs) per verified executable program written by LLMs; fewer bytes != fewer tokens (measured, see [TOKENS])
+inputs by extension: .by (source) .byai (LLM text form of .by) .byb (binary IR, tools only) .bygl (OpenGL scene program, v1 and v2 by header)
+ground truth order: parser source > tests > docs. docs drifted at least once (docs/OPENGL.md says font has common punctuation; bygl2.cpp glyphs are A-Z 0-9 space : - . only)
+
+[BUILD]
+CMake>=3.28 + C++20 + clang executable at runtime (bylc writes LLVM IR text, runs clang -x ir; no LLVM libs)
+bylinkcore = compiler/{common,target,types,lexer,ast,parser,semantic,ir,optimizer,ai,codegen,driver,opengl}; tests/ -> bylink_tests (CTest)
+RESULT(this session): no cmake, no clang. Built by hand with g++ 13 -std=c++20: all core sources + driver/main.cpp -> bylc; tests/test_*.cpp -> bylink_tests
+RESULT: bylink_tests 64 pass, 15 fail, 4 skip. All 15 fails = "cannot run 'clang'" (native/scalar tests). All 13 bygl tests ok incl. bygl2_llm_prompt_contract_matches_parser
+RESULT: every examples/*.bygl and the 7 pilot programs -> bylc --emit-cpp ok after the parser fix; bygl2.cpp -Wall -Wextra = 14 warnings, same count as before the change (misleading-indentation)
+NOT RUN here: cmake build, ctest, native execution, QEMU, generated-C++ compile/run of any .bygl (only parse + emit C++ checked)
+
+[PIPE] by/byai/byb
+source(.by|.byai) -> lexer/decoder -> parser -> AST -> semantic -> lower -> IR(.byb enters here) -> verify -> optimize(3 passes) -> LLVM IR text -> clang --target -> exe
+BYAI = second spelling of .by, decodes to the same AST: header "byai 1","module NAME"; stmts let/mut/set/if/while/scope/ret/break/continue/call ... end; prefix fixed-arity exprs; no else-if, no comments, no strings
+semantics: ints i8..u64+bool only; wrapping + - *; / % trap on 0 and MIN/-1; no implicit conversions; no floats/arrays/pointers/IO
+IR: typed slots + single-def registers, no phi, no memory model; --emit-ir text is NOT parseable
+targets (TARGET_SUPPORT_MATRIX, Clang 18.1.3 Ubuntu 24.04 x86-64 when written): x86_64-linux native; aarch64-linux emulated(QEMU); other 7 object-level only
+open findings from CURRENT_STATE_AUDIT (baseline age UNVERIFIED): deep nesting crashes bylc (SIGSEGV) unless since fixed; only first diagnostic reported; no sandbox/timeout in toolchain call
+
+[TOKENS] docs/AI_INSTRUCTION_ENCODING.md (14-program corpus, real npm vocabularies)
+BYAI vs source: -14.2% cl100k, -14.7% o200k, -23.1% Llama1/2, -21.7% claude-legacy; ~2/3 of gain = whitespace removal; indentation alone ~ +9 points
+IR text +258%; .byb as hex +42%, base64 +39..48% => binary is for tools, not models
+this session measured (cl100k/o200k/llama3/claude-legacy): old BYGL prompt 407/410/407/421 tokens (1392 B); new 869/872/869/901 (3048 B)
+BYGL programs: pong.bygl 807 (cl100k), pong_2d_llm 472, 7 pilot programs 233..810
+caveats: claude-legacy tokenizer != current Claude; llama3 counts equal cl100k on ASCII (not independent)
+
+[BYGL2] contract verified against compiler/opengl/bygl2.cpp by probe programs (accept/reject) + test
+file: "bygl 2" / window W H "T" / [clear R G B] / [camera EX EY EZ TX TY TZ] / var NAME NUM... / update <stmts> / draw <cmds> / run
+update stmts: set add if else end only; update has NO end of its own; else/end lines must be bare: "else if COND" and "end X" are rejected (parser fixed this session via requireBare in bygl2.cpp; before, else-if compiled as plain else)
+literals only: window, clear(0..1), camera, var. Draw args are EXPR except text string; text colors = number or VAR
+EXPR prefix: add sub mul div mod min max lt le gt ge eq ne and or (binary; chain "and A and B C"), neg abs not, key K, dt, time, VAR. No sin cos sqrt floor random sign pow
+var names must not equal dt time key command or operator words (shadowing breaks expressions)
+keys: W A S D UP DOWN LEFT RIGHT SPACE ENTER ESC R ; ESC always quits ; key is level-triggered (held)
+generated C++ runtime: Win32+WGL on Windows (no GLFW), GLFW GL2.1 elsewhere; read from bygl2.cpp, never built or run here
+dt = frame seconds clamped to 0.05; time = QueryPerformanceCounter/frequency on Windows (seconds since boot, NOT zero at start), glfwGetTime elsewhere
+2D rect circle text label: pixels, origin top-left, y down, rect X Y = top-left, circle = centre. 3D grid cube box sphere line3: world units, +Y up, shapes centred, default camera 0 8 12 -> 0 0 0
+draw order: all 3D first, then 2D in written order. No conditional draw: scale W/H/RAD/SIZE by 0/1 EXPR; text/label cannot be scaled, move X off-screen (add X mul -2000 not FLAG)
+text charset A-Z 0-9 space : - . ; others draw a box; 12 px/char; label = value rounded to integer, 18 px/digit
+v2 has no rotate (v1 only); no loops/arrays/functions => repeated entities cost tokens linearly
+prompt: BYlink_Unified_LLM_Prompt.txt == docs/LLM_BYGL_PROMPT.txt (CRLF, ASCII, placeholder {{REQUEST}} only)
+ optional harness suffixes: <bop>PLAN<eop> ; PREVIOUS:/ERROR: for one repair turn ; UNSUPPORTED returned when core mechanic needs mouse/audio/network/files/textures/models/shaders
+ silent plan then silent self-check (arity, end count, declared names), never printed
+RESULT pilot (author as generator, NOT a benchmark, n=7): first-pass compile 5/7; failures = arity typo, invented operator `sign`; 2 semantic bugs invisible to compiler (hide via color, hide text) -> fixed in prompt text
+NOT MEASURED: effect of prompt on validity or on total tokens per verified program with any external model
+
+[INTERLAT] Du et al., "Enabling Agents to Communicate Entirely in Latent Space", ACL 2026 vol1 pp 27106-27129 (PDF supplied)
+idea: sender (reasoning agent) passes last-layer hidden states H (L x d) as input embeddings between <bop>..<eop> to actor; no tokens decoded
+actor input order (App.H): system, user instruction, task, <bop>PLAN|LATENT<eop>, assistant Thought/Action
+actor training: L_total = L_task + lS*L_sep(JS between matched/mismatched latents) + lA*L_align(KL+cosine vs text-plan logits); trainable adapter = self-attention + projector; curriculum replaces first r*L latent positions by plan token embeddings, r in {0,.1..1}
+compression: separate sender M_phi trained with FROZEN actor+adapter; emits K<<L latents autoregressively (feeds last hidden back through projector); L = Ltask + Lpref(uncertainty-weighted KL, w_t ~ max(H(no latent)-H(full),0)) + Lgeom(cosine of mean directions); K in {8,16,32,64,128}
+results (ALFWorld success %, seen/unseen, mean of 3 runs; std ~1-3 pts): Qwen2.5-7B Interlat 70.48/65.42 Text 64.29/62.44 No-Comm 62.14/62.19 CoT(full) 67.14/64.93 No-CoT 65.71/62.69
+ LLaMA3.1-8B Interlat 70.71/70.90 CoT(full) 69.35/70.82 No-CoT 67.18/70.34 (gap to CoT small) ; Qwen2LLaMA (cross-family, adapter trained on that pair) 70.95/71.39 vs LLaMA own 70.71/70.90
+ compression Qwen 7B trained: 128L 68.10/62.94 2.25s ; 8L 66.43/60.45 0.20s ; full latents 9.19s (reported ~24x with 8 untrained latents 0.39s) ; LLaMA trained 8L 64.32/64.89
+ topologies (0.5B, Table 5, seen): text-chain-2 57.86 text-chain-3 58.34 text-tree-3 61.19 ; latent chain-2 61.19 chain-3 62.14 tree-3 62.85
+ MATH: CoT 38.35 vs Interlat 36.88 overall; Level-5 15.80 vs 15.05
+ ablations (actor, seen): w/o curriculum 33.10, w/o adapter 4.05, w/o L_sep 58.81, w/o L_align 56.90 ; compression: w/o Lgeom 64.05, w/o Lpref 64.76, w/o Ltask 65.71 (vs 68.10)
+paper limits (own): 2-agent mainly, ALFWorld+MATH only, needs hidden-state access (no closed APIs), not human-readable
+what does NOT transfer to a text prompt: latent transport, adapter, L_sep/L_align, curriculum, compression training
+what DOES transfer (implemented in prompt/harness): <bop>/<eop> slot after the task; No-Comm/Text variants as controls; critic-as-constraints (grammar checklist) ; compiler as external verifier (PREVIOUS/ERROR repair); include only info that reduces actor uncertainty (token budget)
+mapping to research H1/H2/H3: paper evidence for cross-family transfer WITH a pair-trained adapter; does not test code generation, BYlink, or students without a teacher at runtime => H1/H2/H3 remain untested
+
+[RESEARCH] research/neural_bridge  status=INCONCLUSIVE (FEASIBILITY_REPORT.md, env audit 2026-11-16)
+blocker at audit: no torch/transformers/weights/GPU, HF Hub and PyPI unreachable. this session: npm install worked; huggingface.co not in allowed domains; pip not tried UNVERIFIED
+built+verified: benchmark 30 tasks (splits by algorithm family; held-out 11), oracle (compile with bylc, rlimits, hidden tests, mutants fail), alignment.py (CKA RSA kNN Procrustes CCA, Gate A frozen constants), accounting.py (payload bytes, cost per verified success, go_decision)
+Gate A frozen: top-1 >= 0.60, CI lower bound > permutation p95, >=3 seeds, >=2 families, >=100 held-out anchors from >=5 families
+statistical caveat: 11 held-out tasks => 95% CI about +-25..30 points
+NOT RUN: Experiments A-D, E with any model; extract_hidden.py untested (torch missing)
+paper-derived experiment (NOT implemented): train actor adapter per model pair (Qwen->LLaMA style) with L_task+L_sep+L_align+curriculum, then compression with frozen actor; compare No-Comm/Text/Latent on oracle compile+test rate and tokens; needs GPU + weights
+
+[EVAL] bench/bygl_prompt (stdlib Python; needs ANTHROPIC_API_KEY)
+eval.py: for each request x prompt -> Messages API (usage tokens recorded) -> bylc --emit-cpp ; --repair adds one PREVIOUS:/ERROR: turn ; prints first-pass %, final %, in/out tokens per call, tokens per compiled program ; rows in JSONL
+files: baseline_prompt.txt (old 1392 B prompt), requests.txt (20 requests); new prompt = docs/LLM_BYGL_PROMPT.txt
+RESULT: script exercised against a local mock API only (counts, repair path, missing-key and missing-arg errors); NO real model was called
+metric ignores whether the program is a good game; semantic bugs invisible to the compiler stay undetected
+
+[LIMITS]
+BYGL prompt +462 tokens/call vs old; break-even unmeasured; pilot not statistically meaningful
+no external LLM was run against any prompt; token counts are tokenizer counts, not billing
+README token table describes the OLD 1392-byte prompt (note added); bylc --emit-cpp validates parse+emit only, generated C++ never compiled or run here
+latent communication needs open weights + trained adapter; unavailable here

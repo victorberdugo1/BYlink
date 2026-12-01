@@ -203,3 +203,32 @@ TEST(bygl2_circle_accepts_rgb_and_optional_rgba) {
   CHECK(cpp.find("circleDraw(static_cast<float>(100.0),static_cast<float>(100.0),static_cast<float>(20.0),static_cast<float>(1.0),static_cast<float>(0.0),static_cast<float>(0.0),1.0f)") != std::string::npos);
   CHECK(cpp.find("circleDraw(static_cast<float>(200.0),static_cast<float>(100.0),static_cast<float>(20.0),static_cast<float>(0.0),static_cast<float>(1.0),static_cast<float>(0.0),static_cast<float>(0.5))") != std::string::npos);
 }
+
+TEST(bygl2_llm_prompt_contract_matches_parser) {
+  const std::string head = "bygl 2\nwindow 640 480 \"Contract\"\nvar a 0\nvar b 0\nupdate\n";
+  const std::string tail = "draw\nrun\n";
+  auto accepts = [&](const std::string& body) {
+    try { (void)bylink::opengl::compileToCpp(head + body + tail); return true; } catch (const CompileError&) { return false; }
+  };
+  auto rejects = [&](const std::string& body) { return !accepts(body); };
+  CHECK(accepts("if and gt a 0 and lt a 5 lt b 3\nset a 1\nend\n"));
+  CHECK(accepts("set a max 0 min 9 a\nif gt a 5\nset a 5\nset b neg abs b\nend\n"));
+  CHECK(accepts("if not b\nset a 1\nelse\nif key SPACE\nset a 2\nend\nend\n"));
+  CHECK(accepts("add b mul -1 dt\nset a mod time 8\n"));
+  CHECK(rejects("if and gt a 0 lt a 5 lt b 3\nset a 1\nend\n"));
+  CHECK(rejects("set a sign b\n"));
+  CHECK(rejects("if gt a 5\nset a 1\nelse if lt a 2\nset a 2\nend\n"));
+  CHECK(rejects("if gt a 5\nset a 1\nend now\n"));
+  CHECK(rejects("set a 1\nend\n"));
+  CHECK(rejects("if key Q\nset a 1\nend\n"));
+  CHECK(bylink::opengl::compileToCpp("bygl 2\nwindow 640 480 T\nvar a 0\nupdate\ndraw\nrect add a 1 mul 2 a 10 10 mul 0.5 a 0 0\n"
+                                      "text add 100 mul -2000 not a 300 \"HI\" 1 1 1\nlabel mul a 10 20 a 1 1 1\nrun\n").find("textDraw(") != std::string::npos);
+  try {
+    (void)bylink::opengl::compileToCpp("bygl 2\nwindow 640 480 T\nupdate\ndraw\nrotate 0 10 0\nrun\n");
+    CHECK(false);
+  } catch (const CompileError& e) { CHECK(e.category() == bylink::Category::Syntax); }
+  try {
+    (void)bylink::opengl::compileToCpp("bygl 2\nwindow 640 480 T\nvar min 0\nupdate\nset min add min 1\ndraw\nrun\n");
+    CHECK(false);
+  } catch (const CompileError& e) { CHECK(e.category() == bylink::Category::Syntax); }
+}

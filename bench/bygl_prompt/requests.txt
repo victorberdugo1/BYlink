@@ -1,0 +1,20 @@
+Two-player 2D Pong with scores, W/S and UP/DOWN, R resets.
+Breakout in 2D with 6 bricks, a paddle on LEFT/RIGHT and a score.
+Flappy-style 2D game: SPACE flaps, one scrolling obstacle with a gap, game over and R restart.
+Falling-block dodger in 2D: move LEFT/RIGHT, one enemy that respawns faster each time, score.
+Single-bullet space shooter in 2D with a moving target and a hit counter.
+3D scene: grid floor, a cube, a sphere moving back and forth with time, and a title text.
+3D: move a cube on a grid with WASD inside a bounded area, show a step timer.
+2D HUD only: a health bar, a mana bar and a score label that count up with time.
+2D bouncing ball in a box with a trail of three circles and a speed label.
+3D: three boxes forming stairs and a sphere that slides along them using time.
+2D lunar lander: gravity, SPACE thrust, landing pad, win and crash states.
+2D car racing: steer LEFT/RIGHT, one oncoming obstacle, a distance counter.
+2D simple platformer: gravity, jump on SPACE, one platform, move with A and D.
+2D catch game: a basket moves with LEFT/RIGHT and catches a falling circle, score, three misses end the game.
+3D: a line3 axis marker at the origin, a cube that bobs with time and a ground grid.
+2D traffic light that cycles red, yellow, green using time, with a text label.
+2D tennis-style rally: one player paddle, a wall, ball speeds up on each hit.
+2D clicker-free idle counter: a label that increments every second and a reset on R.
+3D orbit-like camera look: static camera, a sun sphere and two planet spheres moving on triangle waves.
+2D whack game: one target jumps to a pseudo-random column every second, SPACE scores when aligned with the player marker.

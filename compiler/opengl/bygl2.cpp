@@ -90,6 +90,10 @@ struct Var{std::string name;double init=0;};
 struct Draw{std::string op,text;std::vector<EP> args;unsigned line=0;};
 struct Program{int w=960,h=640;std::string title="BYlink Game";std::array<double,3> clear{0.02,0.025,0.05};std::array<double,6> camera{0,8,12,0,0,0};bool window=false,cameraSet=false;std::vector<Var> vars;std::set<std::string> names;std::vector<Stmt> update;std::vector<Draw> draw;};
 
+void requireBare(const SrcLine& l){
+  if(l.t.size()!=1)fail(l.line,"'"+l.t[0].s+"' takes no arguments"+(l.t[0].s=="else"?"; there is no else-if":""));
+}
+
 std::vector<Stmt> parseBlock(const std::vector<SrcLine>& ls,size_t& i,Program& p,const std::string& stop){
   std::vector<Stmt> out;
   while(i<ls.size()){
@@ -103,9 +107,9 @@ std::vector<Stmt> parseBlock(const std::vector<SrcLine>& ls,size_t& i,Program& p
       if(t.size()<2)fail(l.line,"if expects an expression");Stmt s;s.k=Stmt::K::If;s.e=parseFullExpr(t,1,l.line,p.names);s.line=l.line;++i;
       s.yes=parseBlock(ls,i,p,"__never__");
       if(i>=ls.size())fail(l.line,"if block is missing end");
-      if(ls[i].t[0].s=="else"){++i;s.no=parseBlock(ls,i,p,"__never__");if(i>=ls.size()||ls[i].t[0].s!="end")fail(l.line,"else block is missing end");}
+      if(ls[i].t[0].s=="else"){requireBare(ls[i]);++i;s.no=parseBlock(ls,i,p,"__never__");if(i>=ls.size()||ls[i].t[0].s!="end")fail(l.line,"else block is missing end");}
       else if(ls[i].t[0].s!="end")fail(l.line,"if block is missing end");
-      ++i;out.push_back(std::move(s));continue;
+      requireBare(ls[i]);++i;out.push_back(std::move(s));continue;
     }
     fail(l.line,"only set, add, if, else and end are valid inside update");
   }
