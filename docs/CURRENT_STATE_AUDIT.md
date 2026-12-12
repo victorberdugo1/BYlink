@@ -20,7 +20,7 @@ Library `bylinkcore` is linked by `bylc` and `bylink_tests`. `pipeline.cpp` hold
 
 - Not SSA in the usual sense. Every local, parameter and short-circuit temporary is a typed slot (`$n`); every read is a `load`, every write a `store`. Virtual registers are defined once, but no value flows across blocks except through slots. There are no phi nodes.
 - Signedness lives in the type (`i32` vs `u32`), not in the operation.
-- No pointer type, no arrays, no addressable memory, no atomics, no vectors, no shifts, no floating point.
+- No pointer type, only local fixed-size arrays (bounds-checked, not first class), no addressable memory, no atomics, no vectors.
 - Printable (`--emit-ir`) but there is no parser, no binary form and no verifier. Well-formedness is guaranteed only by construction in `lower.cpp`.
 - The optimizer has three passes (constant folding, constant-branch simplification, unreachable-block removal). There is no dead-code elimination and no slot promotion; both are left to LLVM.
 

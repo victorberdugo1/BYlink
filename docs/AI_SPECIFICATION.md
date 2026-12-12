@@ -15,7 +15,7 @@ Generate BYlink source (`.by`) following these rules. The full grammar is in `LA
 9. Do not write anything after `return`, `break` or `continue` in the same block.
 10. Non-void functions must end with a `return` on every path, including after a `while`.
 11. Arithmetic wraps. Division by zero traps.
-12. There is no I/O, no shifts, no pointers or arrays. Use the exit code to report results.
+12. There is no I/O; shifts trap on a count of at least the bit width; arrays are local and fixed-size and are passed to functions as `ptr` (`&a[0]`), accessed with `load(T, p)`, `store(T, p, v)` and `padd(T, p, n)`. Use the exit code to report results.
 
 ## Valid types
 
@@ -25,6 +25,13 @@ Generate BYlink source (`.by`) following these rules. The full grammar is in `LA
 
 ```
 let [mut] NAME: TYPE = EXPR;
+let mut NAME: [TYPE; LENGTH];
+NAME[EXPR] = EXPR;
+store(TYPE, PTR, EXPR);
+extern fn NAME(PARAM: TYPE, ...) -> TYPE;
+struct NAME { FIELD: TYPE, ... }   (top level)
+let mut NAME: STRUCT;
+NAME.FIELD = EXPR;
 NAME = EXPR;
 if EXPR { ... } [else if EXPR { ... }] [else { ... }]
 while EXPR { ... }

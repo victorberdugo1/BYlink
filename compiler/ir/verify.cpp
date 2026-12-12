@@ -25,18 +25,34 @@ bool isIdentifier(const std::string& name) {
   return true;
 }
 
+bool isValueType(Type t) { return t != Type::Void; }
+
+std::string slotProblem(const Slot& s) {
+  if (!isValueType(s.type) && !s.isBlob()) return "slot has a non-value type";
+  if (s.isArray() && s.length > kMaxArrayLength) return "array slot is longer than " + std::to_string(kMaxArrayLength) + " elements";
+  if (s.isBlob() && s.length > kMaxBlobBytes) return "blob slot is larger than " + std::to_string(kMaxBlobBytes) + " bytes";
+  return std::string();
+}
+
 class FunctionVerifier {
  public:
   FunctionVerifier(const Module& module, const Function& fn) : module_(module), fn_(fn) {}
 
   void run() {
-    if (fn_.blocks.empty()) fail("function has no blocks");
+    if (fn_.isExtern()) {
+      if (!fn_.slots.empty() || fn_.regCount != 0) fail("an external declaration cannot have slots or registers");
+      for (Type p : fn_.params) {
+        if (!isValueType(p)) fail("parameter has a non-value type");
+      }
+      return;
+    }
     if (fn_.blocks.size() > kMaxBlocks) fail("function has more than " + std::to_string(kMaxBlocks) + " blocks");
     for (Type p : fn_.params) {
       if (!isValueType(p)) fail("parameter has a non-value type");
     }
-    for (Type s : fn_.slots) {
-      if (!isValueType(s)) fail("slot has a non-value type");
+    for (const Slot& s : fn_.slots) {
+      std::string problem = slotProblem(s);
+      if (!problem.empty()) fail(problem);
     }
     if (fn_.regCount < fn_.params.size()) fail("register count is smaller than the parameter count");
     if (fn_.regCount > kMaxRegisters) fail("register count exceeds " + std::to_string(kMaxRegisters));
@@ -64,14 +80,20 @@ class FunctionVerifier {
     throw CompileError(Category::Semantic, Loc{}, "invalid IR " + where + ": " + message);
   }
 
-  static bool isValueType(Type t) { return t != Type::Void; }
-
   static std::optional<Type> resultType(const Instr& in) {
     switch (in.op) {
       case Opcode::Compare: return Type::Bool;
       case Opcode::Binary:
       case Opcode::Cast:
-      case Opcode::Load: return in.type;
+      case Opcode::Load:
+      case Opcode::LoadElem:
+      case Opcode::PtrLoad: return in.type;
+      case Opcode::ElemAddr:
+      case Opcode::OffAddr:
+      case Opcode::StrAddr:
+      case Opcode::FuncAddr:
+      case Opcode::PtrAdd: return Type::Ptr;
+      case Opcode::CallPtr:
       case Opcode::Call: return in.type == Type::Void ? std::nullopt : std::optional<Type>(in.type);
       default: return std::nullopt;
     }
@@ -132,6 +154,7 @@ class FunctionVerifier {
   void checkOperand(const Value& v, size_t block, size_t index, const char* what) {
     if (v.isConst) {
       if (v.type == Type::Void) fail(std::string(what) + " has a void constant", static_cast<int>(block));
+      if (v.type == Type::Ptr && v.bits != 0) fail(std::string(what) + " has a non-null pointer constant", static_cast<int>(block));
       if (v.bits != truncate(v.type, v.bits)) fail(std::string(what) + " has a constant that does not fit its type", static_cast<int>(block));
       return;
     }
@@ -167,6 +190,8 @@ class FunctionVerifier {
         expectOperands(in, 2, b);
         if (!isValueType(in.type)) fail("binary operation on void", blk);
         if (in.type == Type::Bool && in.bin != BinOp::And && in.bin != BinOp::Or && in.bin != BinOp::Xor) fail("arithmetic on bool", blk);
+        if (in.type == Type::Ptr) fail("arithmetic on pointer", blk);
+        if (isFloat(in.type) && (in.bin == BinOp::And || in.bin == BinOp::Or || in.bin == BinOp::Xor || in.bin == BinOp::Shl || in.bin == BinOp::Shr)) fail("bitwise or shift operation on float", blk);
         expectType(in.operands[0], in.type, b, "left operand");
         expectType(in.operands[1], in.type, b, "right operand");
         break;
@@ -180,21 +205,87 @@ class FunctionVerifier {
       case Opcode::Cast:
         expectOperands(in, 1, b);
         expectType(in.operands[0], in.fromType, b, "cast operand");
-        if (!isInteger(in.type)) fail("cast target must be an integer type", blk);
-        if (!isInteger(in.fromType) && in.fromType != Type::Bool) fail("cast source must be an integer or bool", blk);
+        if (in.type == Type::Ptr || in.fromType == Type::Ptr) {
+          Type other = in.type == Type::Ptr ? in.fromType : in.type;
+          if (other != Type::U64 && other != Type::Ptr) fail("pointer casts convert only to and from u64", blk);
+          break;
+        }
+        if (!isInteger(in.type) && !isFloat(in.type)) fail("cast target must be an integer or float type", blk);
+        if (!isInteger(in.fromType) && !isFloat(in.fromType) && in.fromType != Type::Bool) fail("cast source must be an integer, float or bool", blk);
+        if (in.fromType == Type::Bool && isFloat(in.type)) fail("cast from bool to float", blk);
         break;
       case Opcode::Load:
         expectOperands(in, 0, b);
-        if (in.slot >= fn_.slots.size()) fail("slot $" + std::to_string(in.slot) + " does not exist", blk);
-        if (fn_.slots[in.slot] != in.type) fail("load type differs from the slot type", blk);
+        if (!module_.slotAt(fn_, in.slot)) fail("slot " + slotName(in.slot) + " does not exist", blk);
+        if (slotOf(in).type != in.type || !slotOf(in).isScalar()) fail("load does not match the scalar slot", blk);
         break;
       case Opcode::Store:
         expectOperands(in, 1, b);
-        if (in.slot >= fn_.slots.size()) fail("slot $" + std::to_string(in.slot) + " does not exist", blk);
-        if (fn_.slots[in.slot] != in.type) fail("store type differs from the slot type", blk);
+        if (!module_.slotAt(fn_, in.slot)) fail("slot " + slotName(in.slot) + " does not exist", blk);
+        if (slotOf(in).type != in.type || !slotOf(in).isScalar()) fail("store does not match the scalar slot", blk);
         expectType(in.operands[0], in.type, b, "stored value");
         break;
+      case Opcode::LoadElem:
+        expectOperands(in, 1, b);
+        checkElementSlot(in, b);
+        break;
+      case Opcode::StoreElem:
+        expectOperands(in, 2, b);
+        checkElementSlot(in, b);
+        expectType(in.operands[1], in.type, b, "stored value");
+        break;
+      case Opcode::ElemAddr:
+        expectOperands(in, 1, b);
+        checkElementAddress(in, b);
+        break;
+      case Opcode::PtrLoad:
+        expectOperands(in, 1, b);
+        if (!isValueType(in.type)) fail("load of void", blk);
+        expectType(in.operands[0], Type::Ptr, b, "pointer");
+        break;
+      case Opcode::PtrStore:
+        expectOperands(in, 2, b);
+        if (!isValueType(in.type)) fail("store of void", blk);
+        expectType(in.operands[0], Type::Ptr, b, "pointer");
+        expectType(in.operands[1], in.type, b, "stored value");
+        break;
+      case Opcode::MemCopy:
+        expectOperands(in, 2, b);
+        if (in.offset == 0 || in.offset > kMaxBlobBytes) fail("copy size must be between 1 and " + std::to_string(kMaxBlobBytes), blk);
+        expectType(in.operands[0], Type::Ptr, b, "copy destination");
+        expectType(in.operands[1], Type::Ptr, b, "copy source");
+        break;
+      case Opcode::PtrAdd:
+        expectOperands(in, 2, b);
+        if (!isValueType(in.type)) fail("pointer arithmetic on void", blk);
+        expectType(in.operands[0], Type::Ptr, b, "pointer");
+        if (!isInteger(in.operands[1].type)) fail("pointer offset must be an integer", blk);
+        break;
+      case Opcode::StrAddr:
+        expectOperands(in, 0, b);
+        if (in.stringIndex >= module_.strings.size()) fail("string #" + std::to_string(in.stringIndex) + " does not exist", blk);
+        break;
+      case Opcode::OffAddr:
+        expectOperands(in, 0, b);
+        if (!module_.slotAt(fn_, in.slot) || !slotOf(in).isBlob()) fail("offaddr needs a blob slot", blk);
+        if (in.offset >= slotOf(in).length) fail("offaddr offset is outside the blob", blk);
+        break;
+      case Opcode::Zero:
+        expectOperands(in, 0, b);
+        if (!module_.slotAt(fn_, in.slot) || slotOf(in).isScalar()) fail("zero needs an array or blob slot", blk);
+        break;
       case Opcode::Call: checkCall(in, b); break;
+      case Opcode::FuncAddr:
+        expectOperands(in, 0, b);
+        if (!module_.find(in.callee)) fail("address of unknown function '" + in.callee + "'", blk);
+        break;
+      case Opcode::CallPtr:
+        if (in.operands.empty() || in.operands.size() > kMaxIndirectArguments + 1) fail("indirect call needs a target and at most " + std::to_string(kMaxIndirectArguments) + " arguments", blk);
+        expectType(in.operands[0], Type::Ptr, b, "call target");
+        for (size_t i = 1; i < in.operands.size(); ++i) {
+          if (!isValueType(in.operands[i].type)) fail("indirect call argument must be a value", blk);
+        }
+        break;
       case Opcode::Br:
         expectOperands(in, 0, b);
         break;
@@ -208,6 +299,28 @@ class FunctionVerifier {
         if (fn_.ret != Type::Void) expectType(in.operands[0], fn_.ret, b, "returned value");
         break;
     }
+  }
+
+  const Slot& slotOf(const Instr& in) const { return *module_.slotAt(fn_, in.slot); }
+
+  void checkElementSlot(const Instr& in, size_t b) {
+    int blk = static_cast<int>(b);
+    if (!module_.slotAt(fn_, in.slot)) fail("slot " + slotName(in.slot) + " does not exist", blk);
+    if (!slotOf(in).isArray()) fail("indexed access to a scalar slot", blk);
+    if (slotOf(in).type != in.type) fail("element type differs from the slot type", blk);
+    if (in.offset != 0) fail("array element access cannot have a stride", blk);
+    if (!isInteger(in.operands[0].type)) fail("array index must be an integer", blk);
+  }
+
+  void checkElementAddress(const Instr& in, size_t b) {
+    int blk = static_cast<int>(b);
+    if (!module_.slotAt(fn_, in.slot) || !slotOf(in).isBlob()) {
+      checkElementSlot(in, b);
+      return;
+    }
+    if (in.type != Type::Void) fail("blob element address must have type void", blk);
+    if (in.offset == 0 || slotOf(in).length % in.offset != 0) fail("blob element stride must divide the blob size", blk);
+    if (!isInteger(in.operands[0].type)) fail("array index must be an integer", blk);
   }
 
   void checkCall(const Instr& in, size_t b) {
@@ -224,9 +337,19 @@ class FunctionVerifier {
 
 void verify(const Module& module) {
   if (!isIdentifier(module.name)) throw CompileError(Category::Semantic, Loc{}, "invalid IR: module name is not an identifier");
+  if (module.strings.size() > kMaxStringCount) throw CompileError(Category::Semantic, Loc{}, "invalid IR: more than " + std::to_string(kMaxStringCount) + " strings");
+  for (const std::string& s : module.strings) {
+    if (s.size() > kMaxStringBytes) throw CompileError(Category::Semantic, Loc{}, "invalid IR: string longer than " + std::to_string(kMaxStringBytes) + " bytes");
+  }
+  if (module.statics.size() > kMaxStatics) throw CompileError(Category::Semantic, Loc{}, "invalid IR: more than " + std::to_string(kMaxStatics) + " static variables");
+  for (const Slot& s : module.statics) {
+    std::string problem = slotProblem(s);
+    if (!problem.empty()) throw CompileError(Category::Semantic, Loc{}, "invalid IR: static variable: " + problem);
+  }
   std::unordered_set<std::string> names;
   for (const Function& fn : module.functions) {
     if (!isIdentifier(fn.name)) throw CompileError(Category::Semantic, Loc{}, "invalid IR: function name is not an identifier");
+    if (fn.name == "main" && fn.isExtern()) throw CompileError(Category::Semantic, Loc{}, "invalid IR: 'main' cannot be external");
     if (!names.insert(fn.name).second) throw CompileError(Category::Semantic, Loc{}, "invalid IR: duplicate function '" + fn.name + "'");
   }
   for (const Function& fn : module.functions) FunctionVerifier(module, fn).run();

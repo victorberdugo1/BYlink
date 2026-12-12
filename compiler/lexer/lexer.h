@@ -11,12 +11,12 @@
 namespace bylink {
 
 enum class Tok {
-  End, Ident, Int, TypeName,
+  End, Ident, Int, Float, Str, TypeName,
   KwModule, KwFn, KwLet, KwMut, KwConst, KwIf, KwElse, KwWhile,
-  KwReturn, KwBreak, KwContinue, KwAs, KwTrue, KwFalse,
-  LParen, RParen, LBrace, RBrace, Comma, Colon, Semi, Arrow, Assign,
+  KwReturn, KwBreak, KwContinue, KwAs, KwTrue, KwFalse, KwNull, KwLoad, KwStore, KwPadd, KwStruct, KwSizeof, KwExtern, KwCallPtr, KwCopy, KwStatic,
+  LParen, RParen, LBrace, RBrace, LBracket, RBracket, Dot, Comma, Colon, Semi, Arrow, Assign,
   EqEq, NotEq, Lt, Le, Gt, Ge,
-  Plus, Minus, Star, Slash, Percent, Amp, Pipe, Caret, Tilde, Bang, AmpAmp, PipePipe
+  Shl, Shr, Plus, Minus, Star, Slash, Percent, Amp, Pipe, Caret, Tilde, Bang, AmpAmp, PipePipe
 };
 
 struct Token {

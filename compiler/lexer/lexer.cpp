@@ -1,6 +1,7 @@
 #include "lexer/lexer.h"
 
 #include <cctype>
+#include <string_view>
 #include <unordered_map>
 
 namespace bylink {
@@ -14,6 +15,9 @@ const std::unordered_map<std::string, Tok>& keywords() {
       {"else", Tok::KwElse},     {"while", Tok::KwWhile},   {"return", Tok::KwReturn},
       {"break", Tok::KwBreak},   {"continue", Tok::KwContinue}, {"as", Tok::KwAs},
       {"true", Tok::KwTrue},     {"false", Tok::KwFalse},
+      {"null", Tok::KwNull},     {"load", Tok::KwLoad},     {"store", Tok::KwStore},
+      {"padd", Tok::KwPadd},     {"struct", Tok::KwStruct}, {"sizeof", Tok::KwSizeof},
+      {"extern", Tok::KwExtern},   {"callptr", Tok::KwCallPtr}, {"copy", Tok::KwCopy}, {"static", Tok::KwStatic},
   };
   return table;
 }
@@ -97,7 +101,43 @@ class Lexer {
     char c = peek();
     if (isIdentStart(c)) return word(loc);
     if (std::isdigit(static_cast<unsigned char>(c))) return number(loc);
+    if (c == '"') return stringLiteral(loc);
     return punctuation(loc);
+  }
+
+  Token stringLiteral(Loc loc) {
+    advance();
+    std::string text;
+    for (;;) {
+      if (pos_ >= src_.size() || peek() == '\n') fail(loc, "unterminated string literal");
+      char c = advance();
+      if (c == '"') break;
+      if (static_cast<unsigned char>(c) < 0x20) fail(loc, "control character in string literal; use an escape");
+      text += c == '\\' ? escape(loc) : c;
+      if (text.size() > kMaxStringBytes) fail(loc, "string literal is longer than " + std::to_string(kMaxStringBytes) + " bytes");
+    }
+    return make(Tok::Str, loc, text);
+  }
+
+  char escape(Loc loc) {
+    char c = pos_ < src_.size() ? advance() : '\0';
+    switch (c) {
+      case 'n': return '\n';
+      case 't': return '\t';
+      case 'r': return '\r';
+      case '0': return '\0';
+      case '\\': return '\\';
+      case '"': return '"';
+      case 'x': {
+        int high = digitValue(peek());
+        int low = digitValue(peek(1));
+        if (high < 0 || low < 0) fail(loc, "'\\x' needs two hexadecimal digits");
+        advance();
+        advance();
+        return static_cast<char>(high * 16 + low);
+      }
+      default: fail(loc, std::string("unknown escape '\\") + c + "' in string literal");
+    }
   }
 
   Token word(Loc loc) {
@@ -113,35 +153,53 @@ class Lexer {
   }
 
   Token number(Loc loc) {
+    if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) return hexNumber(loc);
+    NumberSpan span = scanDecimalNumber(std::string_view(src_).substr(pos_));
+    std::string digits;
+    for (size_t i = 0; i < span.length; ++i) digits += advance();
+    std::optional<Type> suffix = numberSuffix(span.isFloat ? "float" : "integer");
+    if (span.isFloat || (suffix && isFloat(*suffix))) return floatToken(loc, digits, suffix);
+    return integerToken(loc, digits, 10, suffix);
+  }
+
+  Token hexNumber(Loc loc) {
     std::string text;
-    unsigned base = 10;
-    if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
-      text += advance();
-      text += advance();
-      base = 16;
-      if (digitValue(peek()) < 0) fail(loc, "hexadecimal literal has no digits");
-    }
+    text += advance();
+    text += advance();
+    if (digitValue(peek()) < 0) fail(loc, "hexadecimal literal has no digits");
+    while (digitValue(peek()) >= 0) text += advance();
+    return integerToken(loc, text, 16, numberSuffix("integer"));
+  }
+
+  std::optional<Type> numberSuffix(const char* kind) {
+    if (!isIdentStart(peek())) return std::nullopt;
+    Loc suffixLoc = here();
+    std::string suffix;
+    while (isIdentPart(peek())) suffix += advance();
+    auto type = typeFromName(suffix);
+    if (!type) fail(suffixLoc, std::string("invalid ") + kind + " literal suffix '" + suffix + "'");
+    return type;
+  }
+
+  Token integerToken(Loc loc, const std::string& digits, unsigned base, std::optional<Type> suffix) {
+    if (suffix && !isInteger(*suffix)) fail(loc, "invalid integer literal suffix '" + std::string(typeName(*suffix)) + "'");
     uint64_t value = 0;
-    bool overflow = false;
-    for (;;) {
-      int digit = digitValue(peek());
-      if (digit < 0 || static_cast<unsigned>(digit) >= base) break;
-      if (value > (~uint64_t{0} - static_cast<uint64_t>(digit)) / base) overflow = true;
-      value = value * base + static_cast<uint64_t>(digit);
-      text += advance();
+    size_t start = base == 16 ? 2 : 0;
+    for (size_t i = start; i < digits.size(); ++i) {
+      uint64_t digit = static_cast<uint64_t>(digitValue(digits[i]));
+      if (value > (~uint64_t{0} - digit) / base) fail(loc, "integer literal '" + digits + "' is too large");
+      value = value * base + digit;
     }
-    if (overflow) fail(loc, "integer literal '" + text + "' is too large");
-    Token t = make(Tok::Int, loc, text);
+    Token t = make(Tok::Int, loc, digits + (suffix ? typeName(*suffix) : ""));
     t.magnitude = value;
-    if (isIdentStart(peek())) {
-      Loc suffixLoc = here();
-      std::string suffix;
-      while (isIdentPart(peek())) suffix += advance();
-      auto type = typeFromName(suffix);
-      if (!type || !isInteger(*type)) fail(suffixLoc, "invalid integer literal suffix '" + suffix + "'");
-      t.type = type;
-      t.text += suffix;
-    }
+    t.type = suffix;
+    return t;
+  }
+
+  Token floatToken(Loc loc, const std::string& digits, std::optional<Type> suffix) {
+    if (suffix && !isFloat(*suffix)) fail(loc, "invalid float literal suffix '" + std::string(typeName(*suffix)) + "'");
+    Token t = make(Tok::Float, loc, digits);
+    t.type = suffix;
     return t;
   }
 
@@ -159,6 +217,9 @@ class Lexer {
       case ')': return make(Tok::RParen, loc, ")");
       case '{': return make(Tok::LBrace, loc, "{");
       case '}': return make(Tok::RBrace, loc, "}");
+      case '[': return make(Tok::LBracket, loc, "[");
+      case ']': return make(Tok::RBracket, loc, "]");
+      case '.': return make(Tok::Dot, loc, ".");
       case ',': return make(Tok::Comma, loc, ",");
       case ':': return make(Tok::Colon, loc, ":");
       case ';': return make(Tok::Semi, loc, ";");
@@ -171,8 +232,8 @@ class Lexer {
       case '-': return two('>', Tok::Arrow, Tok::Minus, "->", "-");
       case '=': return two('=', Tok::EqEq, Tok::Assign, "==", "=");
       case '!': return two('=', Tok::NotEq, Tok::Bang, "!=", "!");
-      case '<': return two('=', Tok::Le, Tok::Lt, "<=", "<");
-      case '>': return two('=', Tok::Ge, Tok::Gt, ">=", ">");
+      case '<': return peek() == '<' ? (advance(), make(Tok::Shl, loc, "<<")) : two('=', Tok::Le, Tok::Lt, "<=", "<");
+      case '>': return peek() == '>' ? (advance(), make(Tok::Shr, loc, ">>")) : two('=', Tok::Ge, Tok::Gt, ">=", ">");
       case '&': return two('&', Tok::AmpAmp, Tok::Amp, "&&", "&");
       case '|': return two('|', Tok::PipePipe, Tok::Pipe, "||", "|");
       default: fail(loc, std::string("unexpected character '") + c + "'");

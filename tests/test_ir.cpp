@@ -76,3 +76,16 @@ TEST(llvm_rejects_foreign_target) {
     CHECK(contains(e.what(), "unsupported target"));
   }
 }
+
+TEST(llvm_extern_declarations_use_the_c_abi) {
+  BuildOptions options;
+  options.opt = OptLevel::O0;
+  std::string ll = compileToLLVM("module t;\nextern fn put(a: i16, b: u8, c: bool, d: i32, e: ptr, f: f64) -> u16;\nextern fn quit();\n"
+                                 "fn main() -> i32 { quit(); return put(1i16, 2u8, true, 3, null, 1.5) as i32; }\n",
+                                 "t.by", options);
+  CHECK(contains(ll, "declare zeroext i16 @put(i16 signext, i8 zeroext, i1 zeroext, i32, ptr, double)"));
+  CHECK(contains(ll, "declare void @quit()"));
+  CHECK(contains(ll, "call zeroext i16 @put(i16 signext 1, i8 zeroext 2, i1 zeroext true, i32 3, ptr null, double 0x3FF8000000000000)"));
+  CHECK(contains(ll, "call void @quit()"));
+  CHECK(!contains(ll, "define internal void @\"t.quit\""));
+}

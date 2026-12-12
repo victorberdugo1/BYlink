@@ -35,7 +35,8 @@ std::vector<Tok> lexLine(const std::string& s,unsigned line){
         if(c=='\\'&&i<s.size()){char e=s[i++];switch(e){case 'n':v+='\n';break;case 't':v+='\t';break;case 'r':v+='\r';break;case '"':v+='"';break;case '\\':v+='\\';break;default:fail(line,"unsupported string escape");}}
         else v+=c;
       }
-      if(!closed)fail(line,"unterminated string"); out.push_back({v,true});
+      if(!closed)fail(line,"unterminated string");
+      out.push_back({v,true});
     }else{
       size_t b=i;while(i<s.size()&&!std::isspace(static_cast<unsigned char>(s[i])))++i;
       out.push_back({s.substr(b,i-b),false});
@@ -67,13 +68,16 @@ EP parseExpr(const std::vector<Tok>& t,size_t& pos,unsigned line,const std::set<
   auto e=std::make_shared<Expr>();
   if(tok.s=="dt"){e->k=Expr::K::Dt;return e;} if(tok.s=="time"){e->k=Expr::K::Time;return e;}
   if(tok.s=="key"){
-    if(pos>=t.size())fail(line,"key expects a key name");std::string k=t[pos++].s;
-    if(!keys.count(k))fail(line,"unknown key '"+k+"'");e->k=Expr::K::Key;e->name=k;return e;
+    if(pos>=t.size())fail(line,"key expects a key name");
+    std::string k=t[pos++].s;
+    if(!keys.count(k))fail(line,"unknown key '"+k+"'");
+    e->k=Expr::K::Key;e->name=k;return e;
   }
   auto it=ops.find(tok.s);if(it!=ops.end()){e->k=it->second;e->a=parseExpr(t,pos,line,vars);if(!unary(e->k))e->b=parseExpr(t,pos,line,vars);return e;}
   size_t used=0;double v=0;try{v=std::stod(tok.s,&used);}catch(...){}
   if(used==tok.s.size()&&!tok.s.empty()){if(!std::isfinite(v))fail(line,"non-finite number");e->k=Expr::K::Number;e->n=v;return e;}
-  if(!ident(tok.s)||!vars.count(tok.s))fail(line,"unknown variable or expression token '"+tok.s+"'");e->k=Expr::K::Var;e->name=tok.s;return e;
+  if(!ident(tok.s)||!vars.count(tok.s))fail(line,"unknown variable or expression token '"+tok.s+"'");
+  e->k=Expr::K::Var;e->name=tok.s;return e;
 }
 EP parseFullExpr(const std::vector<Tok>& t,size_t pos,unsigned line,const std::set<std::string>& vars){EP e=parseExpr(t,pos,line,vars);if(pos!=t.size())fail(line,"unexpected token '"+t[pos].s+"' after expression");return e;}
 EP parseNumExpr(const std::vector<Tok>& t,size_t& pos,unsigned line,const std::set<std::string>& vars){return parseExpr(t,pos,line,vars);}
@@ -100,11 +104,13 @@ std::vector<Stmt> parseBlock(const std::vector<SrcLine>& ls,size_t& i,Program& p
     const auto& l=ls[i];const auto& t=l.t;const std::string& op=t[0].s;
     if(op==stop||op=="else"||op=="end")return out;
     if(op=="set"||op=="add"){
-      if(t.size()<3)fail(l.line,op+" expects a variable and expression");if(!p.names.count(t[1].s))fail(l.line,"unknown variable '"+t[1].s+"'");
+      if(t.size()<3)fail(l.line,op+" expects a variable and expression");
+      if(!p.names.count(t[1].s))fail(l.line,"unknown variable '"+t[1].s+"'");
       Stmt s;s.k=op=="set"?Stmt::K::Set:Stmt::K::Add;s.name=t[1].s;s.e=parseFullExpr(t,2,l.line,p.names);s.line=l.line;out.push_back(std::move(s));++i;continue;
     }
     if(op=="if"){
-      if(t.size()<2)fail(l.line,"if expects an expression");Stmt s;s.k=Stmt::K::If;s.e=parseFullExpr(t,1,l.line,p.names);s.line=l.line;++i;
+      if(t.size()<2)fail(l.line,"if expects an expression");
+      Stmt s;s.k=Stmt::K::If;s.e=parseFullExpr(t,1,l.line,p.names);s.line=l.line;++i;
       s.yes=parseBlock(ls,i,p,"__never__");
       if(i>=ls.size())fail(l.line,"if block is missing end");
       if(ls[i].t[0].s=="else"){requireBare(ls[i]);++i;s.no=parseBlock(ls,i,p,"__never__");if(i>=ls.size()||ls[i].t[0].s!="end")fail(l.line,"else block is missing end");}
@@ -152,23 +158,38 @@ Program parseV2(const std::string& source){
   while(i<ls.size()){
     const auto& l=ls[i];const auto& t=l.t;const auto& op=t[0].s;
     if(op=="window"){
-      if(p.window||t.size()<4)fail(l.line,"window expects width height title and may appear once");double w=num(t[1],l.line),h=num(t[2],l.line);if(w<64||w>8192||h<64||h>8192||std::floor(w)!=w||std::floor(h)!=h)fail(l.line,"window size must be integer 64..8192");p.w=(int)w;p.h=(int)h;p.title=join(t,3,t.size());p.window=true;
+      if(p.window||t.size()<4)fail(l.line,"window expects width height title and may appear once");
+      double w=num(t[1],l.line),h=num(t[2],l.line);if(w<64||w>8192||h<64||h>8192||std::floor(w)!=w||std::floor(h)!=h)fail(l.line,"window size must be integer 64..8192");
+      p.w=(int)w;p.h=(int)h;p.title=join(t,3,t.size());p.window=true;
     }else if(op=="clear"){
-      if(t.size()!=4)fail(l.line,"clear expects RGB");for(int k=0;k<3;++k){p.clear[k]=num(t[k+1],l.line);if(p.clear[k]<0||p.clear[k]>1)fail(l.line,"color must be 0..1");}
+      if(t.size()!=4)fail(l.line,"clear expects RGB");
+      for(int k=0;k<3;++k){p.clear[k]=num(t[k+1],l.line);if(p.clear[k]<0||p.clear[k]>1)fail(l.line,"color must be 0..1");}
     }else if(op=="camera"){
-      if(t.size()!=7)fail(l.line,"camera expects six coordinates");for(int k=0;k<6;++k)p.camera[k]=num(t[k+1],l.line);p.cameraSet=true;
+      if(t.size()!=7)fail(l.line,"camera expects six coordinates");
+      for(int k=0;k<6;++k)p.camera[k]=num(t[k+1],l.line);
+      p.cameraSet=true;
     }else if(op=="var"){
-      if(update||draw||t.size()!=3||!ident(t[1].s))fail(l.line,"var syntax: var NAME INITIAL_VALUE (before update)");if(p.names.count(t[1].s)||t[1].s=="dt"||t[1].s=="time")fail(l.line,"duplicate or reserved variable '"+t[1].s+"'");double v=num(t[2],l.line);p.names.insert(t[1].s);p.vars.push_back({t[1].s,v});
+      if(update||draw||t.size()!=3||!ident(t[1].s))fail(l.line,"var syntax: var NAME INITIAL_VALUE (before update)");
+      if(p.names.count(t[1].s)||t[1].s=="dt"||t[1].s=="time")fail(l.line,"duplicate or reserved variable '"+t[1].s+"'");
+      double v=num(t[2],l.line);p.names.insert(t[1].s);p.vars.push_back({t[1].s,v});
     }else if(op=="update"){
-      if(update||draw||run||t.size()!=1)fail(l.line,"update must appear once before draw");update=true;++i;p.update=parseBlock(ls,i,p,"draw");if(i>=ls.size()||ls[i].t[0].s!="draw")fail(l.line,"update block must be followed by draw");continue;
+      if(update||draw||run||t.size()!=1)fail(l.line,"update must appear once before draw");
+      update=true;++i;p.update=parseBlock(ls,i,p,"draw");if(i>=ls.size()||ls[i].t[0].s!="draw")fail(l.line,"update block must be followed by draw");
+      continue;
     }else if(op=="draw"){
-      if(!update||draw||run||t.size()!=1)fail(l.line,"draw must follow update exactly once");draw=true;++i;while(i<ls.size()&&ls[i].t[0].s!="run"){p.draw.push_back(parseDraw(ls[i],p));++i;}if(i>=ls.size())fail(l.line,"draw block must end with run");continue;
+      if(!update||draw||run||t.size()!=1)fail(l.line,"draw must follow update exactly once");
+      draw=true;++i;while(i<ls.size()&&ls[i].t[0].s!="run"){p.draw.push_back(parseDraw(ls[i],p));++i;}if(i>=ls.size())fail(l.line,"draw block must end with run");
+      continue;
     }else if(op=="run"){
-      if(t.size()!=1||!draw)fail(l.line,"run must terminate the draw block");run=true;++i;if(i!=ls.size())fail(ls[i].line,"no instructions allowed after run");break;
+      if(t.size()!=1||!draw)fail(l.line,"run must terminate the draw block");
+      run=true;++i;if(i!=ls.size())fail(ls[i].line,"no instructions allowed after run");
+      break;
     }else fail(l.line,"unexpected instruction '"+op+"' outside update/draw blocks");
     ++i;
   }
-  if(!p.window)fail(1,"program requires window");if(!update||!draw||!run)fail(ls.empty()?1:ls.back().line,"program requires update, draw and run");return p;
+  if(!p.window)fail(1,"program requires window");
+  if(!update||!draw||!run)fail(ls.empty()?1:ls.back().line,"program requires update, draw and run");
+  return p;
 }
 
 std::string cppStr(const std::string& s){std::ostringstream o;o<<'"';for(unsigned char c:s){if(c=='\\')o<<"\\\\";else if(c=='"')o<<"\\\"";else if(c=='\n')o<<"\\n";else if(c=='\r')o<<"\\r";else if(c=='\t')o<<"\\t";else if(c<32)o<<' ';else o<<(char)c;}o<<'"';return o.str();}

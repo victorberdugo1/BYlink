@@ -4,7 +4,7 @@ BYK-XCTX/1
 
 [META]
 name=BYlink lang=C++20 (no third-party libs) targets={bylc(CLI), bylink_tests, bylink_ai_bench}
-versions: compiler 0.2.2 language 0.1 IR 0 (compiler/common/version.h)
+versions: compiler 0.14.0 language 0.13 IR 0 (compiler/common/version.h)
 purpose=minimise TOTAL tokens (prompt+output+repairs) per verified executable program written by LLMs; fewer bytes != fewer tokens (measured, see [TOKENS])
 inputs by extension: .by (source) .byai (LLM text form of .by) .byb (binary IR, tools only) .bygl (OpenGL scene program, v1 and v2 by header)
 ground truth order: parser source > tests > docs. docs drifted at least once (docs/OPENGL.md says font has common punctuation; bygl2.cpp glyphs are A-Z 0-9 space : - . only)
@@ -12,23 +12,24 @@ ground truth order: parser source > tests > docs. docs drifted at least once (do
 [BUILD]
 CMake>=3.28 + C++20 + clang executable at runtime (bylc writes LLVM IR text, runs clang -x ir; no LLVM libs)
 bylinkcore = compiler/{common,target,types,lexer,ast,parser,semantic,ir,optimizer,ai,codegen,driver,opengl}; tests/ -> bylink_tests (CTest)
-RESULT(this session): no cmake, no clang. Built by hand with g++ 13 -std=c++20: all core sources + driver/main.cpp -> bylc; tests/test_*.cpp -> bylink_tests
-RESULT: bylink_tests 64 pass, 15 fail, 4 skip. All 15 fails = "cannot run 'clang'" (native/scalar tests). All 13 bygl tests ok incl. bygl2_llm_prompt_contract_matches_parser
-RESULT: every examples/*.bygl and the 7 pilot programs -> bylc --emit-cpp ok after the parser fix; bygl2.cpp -Wall -Wextra = 14 warnings, same count as before the change (misleading-indentation)
+RESULT(this session): cmake + clang 18 present; full build clean; make test ok (Linux). Windows MinGW path (make -> scripts/build-windows.ps1) NOT RUN here
+RESULT: bylink_tests 146 pass, 0 fail, 1 skip (AArch64 emulation needs QEMU). Includes bygl2_llm_prompt_contract_matches_parser and bygl2_llm_prompt_example_compiles (compiles the example embedded in docs/LLM_BYGL_PROMPT.txt)
+RESULT: bygl.cpp and bygl2.cpp -> g++ -std=c++20 -Wall -Wextra 0 warnings (splitFlags guarded by !_WIN32; 14 dense one-line if/for in bygl2.cpp split, whitespace-only change verified)
 NOT RUN here: cmake build, ctest, native execution, QEMU, generated-C++ compile/run of any .bygl (only parse + emit C++ checked)
 
 [PIPE] by/byai/byb
 source(.by|.byai) -> lexer/decoder -> parser -> AST -> semantic -> lower -> IR(.byb enters here) -> verify -> optimize(3 passes) -> LLVM IR text -> clang --target -> exe
-BYAI = second spelling of .by, decodes to the same AST: header "byai 1","module NAME"; stmts let/mut/set/if/while/scope/ret/break/continue/call ... end; prefix fixed-arity exprs; no else-if, no comments, no strings
-semantics: ints i8..u64+bool only; wrapping + - *; / % trap on 0 and MIN/-1; no implicit conversions; no floats/arrays/pointers/IO
+BYAI = second spelling of .by, decodes to the same AST: header "byai 1","module NAME"; stmts let/mut/set/if/while/scope/ret/break/continue/call ... end; prefix fixed-arity exprs; no else-if, no comments; also str, static, copy, fnaddr, callp, addrelem, shl/shr, ptr/arr/blob forms
+semantics: ints i8..u64, f32/f64 (IEEE, ordered compares, no trap, float->int casts saturate, NaN->0), bool; int wrapping + - *; << >> shifts (same type both sides, count >= width traps, >> arithmetic for signed); int / % trap on 0 and MIN/-1; no implicit conversions; local fixed-size arrays [T; N] (zero-filled, bounds-checked, trap on out of range, not passable by value); ptr opaque pointer (null, &a[i], load/store/padd; null-checked, element access through ptr not bounds-checked, align 1); structs (flat scalar fields, fixed C-like layout, local only, lowered to blob slots + ptr ops, sizeof) structs by value (fn f(p: S) -> S; p is a private copy, the result goes to a hidden temp; lowered in sema to ptr params, a hidden first out-pointer param and memmove copies, no IR change; not allowed on extern fns), static (global) variables (static NAME: T | [T; N] | S | [S; N]; zero-initialised, mutable, shared by all functions, shadowed by locals), struct copy (a = b; for same-type struct locals, copy(S, dst, src); between pointers, memmove, null traps), function pointers (&fn is a ptr, callptr(R, p, args...) is an unchecked indirect C-ABI call, null traps) and local arrays of structs [S; N] (v[i].f, &v[i], bounds-checked via elemaddr with stride); string literals "..." are ptr to read-only NUL-terminated static bytes; extern fn declares C-ABI functions (libc: fopen/fread/fwrite/...; no variadics) which provides file IO, see examples/file_io.by
 IR: typed slots + single-def registers, no phi, no memory model; --emit-ir text is NOT parseable
 targets (TARGET_SUPPORT_MATRIX, Clang 18.1.3 Ubuntu 24.04 x86-64 when written): x86_64-linux native; aarch64-linux emulated(QEMU); other 7 object-level only
-open findings from CURRENT_STATE_AUDIT (baseline age UNVERIFIED): deep nesting crashes bylc (SIGSEGV) unless since fixed; only first diagnostic reported; no sandbox/timeout in toolchain call
+open findings from CURRENT_STATE_AUDIT: only first diagnostic reported; no sandbox/timeout in toolchain call; deep nesting FIXED (verified: 3000 nested ifs -> error[syntax] nesting is too deep (limit 256))
 
 [TOKENS] docs/AI_INSTRUCTION_ENCODING.md (14-program corpus, real npm vocabularies)
 BYAI vs source: -14.2% cl100k, -14.7% o200k, -23.1% Llama1/2, -21.7% claude-legacy; ~2/3 of gain = whitespace removal; indentation alone ~ +9 points
 IR text +258%; .byb as hex +42%, base64 +39..48% => binary is for tools, not models
 this session measured (cl100k/o200k/llama3/claude-legacy): old BYGL prompt 407/410/407/421 tokens (1392 B); new 869/872/869/901 (3048 B)
+BYGL prompt v3 (docs/LLM_BYGL_PROMPT.txt, 4785 B): 1386 cl100k / 1387 o200k (gpt-tokenizer); adds output-only framing, UNSUPPORTED rule, complete verified example, operator/arity rules
 BYGL programs: pong.bygl 807 (cl100k), pong_2d_llm 472, 7 pilot programs 233..810
 caveats: claude-legacy tokenizer != current Claude; llama3 counts equal cl100k on ASCII (not independent)
 
@@ -44,7 +45,7 @@ dt = frame seconds clamped to 0.05; time = QueryPerformanceCounter/frequency on 
 2D rect circle text label: pixels, origin top-left, y down, rect X Y = top-left, circle = centre. 3D grid cube box sphere line3: world units, +Y up, shapes centred, default camera 0 8 12 -> 0 0 0
 draw order: all 3D first, then 2D in written order. No conditional draw: scale W/H/RAD/SIZE by 0/1 EXPR; text/label cannot be scaled, move X off-screen (add X mul -2000 not FLAG)
 text charset A-Z 0-9 space : - . ; others draw a box; 12 px/char; label = value rounded to integer, 18 px/digit
-v2 has no rotate (v1 only); no loops/arrays/functions => repeated entities cost tokens linearly
+v2 has no rotate (v1 only); no loops/functions => repeated entities cost tokens linearly
 prompt: BYlink_Unified_LLM_Prompt.txt == docs/LLM_BYGL_PROMPT.txt (CRLF, ASCII, placeholder {{REQUEST}} only)
  optional harness suffixes: <bop>PLAN<eop> ; PREVIOUS:/ERROR: for one repair turn ; UNSUPPORTED returned when core mechanic needs mouse/audio/network/files/textures/models/shaders
  silent plan then silent self-check (arity, end count, declared names), never printed
@@ -82,7 +83,7 @@ RESULT: script exercised against a local mock API only (counts, repair path, mis
 metric ignores whether the program is a good game; semantic bugs invisible to the compiler stay undetected
 
 [LIMITS]
-BYGL prompt +462 tokens/call vs old; break-even unmeasured; pilot not statistically meaningful
+BYGL prompt v3 about +980 cl100k tokens/call vs old 407; break-even unmeasured; pilot not statistically meaningful
 no external LLM was run against any prompt; token counts are tokenizer counts, not billing
 README token table describes the OLD 1392-byte prompt (note added); bylc --emit-cpp validates parse+emit only, generated C++ never compiled or run here
 latent communication needs open weights + trained adapter; unavailable here

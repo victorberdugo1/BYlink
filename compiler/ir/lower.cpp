@@ -1,6 +1,7 @@
 #include "ir/lower.h"
 
 #include <stdexcept>
+#include <unordered_map>
 
 namespace bylink::ir {
 
@@ -14,15 +15,37 @@ using ast::StmtKind;
 using ast::StmtList;
 using ast::UnaryKind;
 
+class StringPool {
+ public:
+  explicit StringPool(std::vector<std::string>& strings) : strings_(strings) {}
+
+  uint32_t intern(const std::string& text) {
+    auto it = index_.find(text);
+    if (it != index_.end()) return it->second;
+    strings_.push_back(text);
+    uint32_t index = static_cast<uint32_t>(strings_.size() - 1);
+    index_.emplace(text, index);
+    return index;
+  }
+
+ private:
+  std::vector<std::string>& strings_;
+  std::unordered_map<std::string, uint32_t> index_;
+};
+
+Slot storageSlot(const ast::Local& local) {
+  return Slot{local.type, local.blobBytes > 0 ? local.blobBytes : local.arrayLength};
+}
+
 class FunctionLowerer {
  public:
-  explicit FunctionLowerer(const ast::Function& fn) : fn_(fn) {}
+  FunctionLowerer(const ast::Module& module, const ast::Function& fn, StringPool& strings) : module_(module), fn_(fn), strings_(strings) {}
 
   Function run() {
     out_.name = fn_.name;
     out_.ret = fn_.ret;
     for (const ast::Param& p : fn_.params) out_.params.push_back(p.type);
-    for (const ast::Local& l : fn_.locals) out_.slots.push_back(l.type);
+    for (const ast::Local& l : fn_.locals) out_.slots.push_back(storageSlot(l));
     out_.regCount = static_cast<uint32_t>(fn_.params.size());
     setBlock(newBlock());
     for (size_t i = 0; i < fn_.params.size(); ++i) {
@@ -42,7 +65,9 @@ class FunctionLowerer {
     uint32_t header;
   };
 
+  const ast::Module& module_;
   const ast::Function& fn_;
+  StringPool& strings_;
   Function out_;
   std::optional<uint32_t> cur_;
   std::vector<Loop> loops_;
@@ -57,7 +82,7 @@ class FunctionLowerer {
   uint32_t newReg() { return out_.regCount++; }
 
   uint32_t newSlot(Type type) {
-    out_.slots.push_back(type);
+    out_.slots.push_back(Slot{type, 0});
     return static_cast<uint32_t>(out_.slots.size() - 1);
   }
 
@@ -100,6 +125,99 @@ class FunctionLowerer {
     emit(std::move(i));
   }
 
+  Value loadElement(uint32_t slot, Type type, Value index) {
+    Instr i;
+    i.op = Opcode::LoadElem;
+    i.type = type;
+    i.slot = slot;
+    i.operands = {index};
+    return emitWithResult(std::move(i), type);
+  }
+
+  void storeElement(uint32_t slot, Value index, Value value) {
+    Instr i;
+    i.op = Opcode::StoreElem;
+    i.type = value.type;
+    i.slot = slot;
+    i.operands = {index, value};
+    emit(std::move(i));
+  }
+
+  Value elementAddress(uint32_t slot, Type type, uint32_t stride, Value index) {
+    Instr i;
+    i.op = Opcode::ElemAddr;
+    i.type = type;
+    i.slot = slot;
+    i.offset = stride;
+    i.operands = {index};
+    return emitWithResult(std::move(i), Type::Ptr);
+  }
+
+  Value functionAddress(const std::string& name) {
+    Instr i;
+    i.op = Opcode::FuncAddr;
+    i.callee = name;
+    return emitWithResult(std::move(i), Type::Ptr);
+  }
+
+  Value lowerIndirectCall(const Expr& e) {
+    Instr i;
+    i.op = Opcode::CallPtr;
+    i.type = e.type;
+    for (const auto& operand : e.operands) i.operands.push_back(lowerExpr(*operand));
+    if (e.type == Type::Void) {
+      emit(std::move(i));
+      return Value{};
+    }
+    return emitWithResult(std::move(i), e.type);
+  }
+
+  Value stringAddress(uint32_t index) {
+    Instr i;
+    i.op = Opcode::StrAddr;
+    i.stringIndex = index;
+    return emitWithResult(std::move(i), Type::Ptr);
+  }
+
+  Value offsetAddress(uint32_t slot, uint32_t offset) {
+    Instr i;
+    i.op = Opcode::OffAddr;
+    i.slot = slot;
+    i.offset = offset;
+    return emitWithResult(std::move(i), Type::Ptr);
+  }
+
+  Value pointerLoad(Type type, Value pointer) {
+    Instr i;
+    i.op = Opcode::PtrLoad;
+    i.type = type;
+    i.operands = {pointer};
+    return emitWithResult(std::move(i), type);
+  }
+
+  void pointerStore(Type type, Value pointer, Value value) {
+    Instr i;
+    i.op = Opcode::PtrStore;
+    i.type = type;
+    i.operands = {pointer, value};
+    emit(std::move(i));
+  }
+
+  Value pointerAdd(Type type, Value pointer, Value offset) {
+    Instr i;
+    i.op = Opcode::PtrAdd;
+    i.type = type;
+    i.operands = {pointer, offset};
+    return emitWithResult(std::move(i), Type::Ptr);
+  }
+
+  void zero(uint32_t slot) {
+    Instr i;
+    i.op = Opcode::Zero;
+    i.slot = slot;
+    emit(std::move(i));
+  }
+
   void br(uint32_t target) {
     Instr i;
     i.op = Opcode::Br;
@@ -134,9 +252,35 @@ class FunctionLowerer {
   void lowerStmt(const Stmt& s) {
     switch (s.kind) {
       case StmtKind::Let:
+        if (s.arrayLength > 0 || s.blobBytes > 0) {
+          zero(static_cast<uint32_t>(s.local));
+          break;
+        }
+        store(static_cast<uint32_t>(s.local), lowerExpr(*s.expr));
+        break;
       case StmtKind::Assign:
         store(static_cast<uint32_t>(s.local), lowerExpr(*s.expr));
         break;
+      case StmtKind::AssignIndex: {
+        Value index = lowerExpr(*s.index);
+        storeElement(static_cast<uint32_t>(s.local), index, lowerExpr(*s.expr));
+        break;
+      }
+      case StmtKind::AssignField: throw std::logic_error("struct field assignment was not resolved by analysis");
+      case StmtKind::PtrStore: {
+        Value pointer = lowerExpr(*s.index);
+        pointerStore(s.declType, pointer, lowerExpr(*s.expr));
+        break;
+      }
+      case StmtKind::PtrCopy: {
+        Instr i;
+        i.op = Opcode::MemCopy;
+        i.offset = s.blobBytes;
+        i.operands.push_back(lowerExpr(*s.index));
+        i.operands.push_back(lowerExpr(*s.expr));
+        emit(std::move(i));
+        break;
+      }
       case StmtKind::If: lowerIf(s); break;
       case StmtKind::While: lowerWhile(s); break;
       case StmtKind::Return:
@@ -194,6 +338,17 @@ class FunctionLowerer {
       case ExprKind::Binary: return lowerBinary(e);
       case ExprKind::Call: return lowerCall(e);
       case ExprKind::Cast: return lowerCast(e);
+      case ExprKind::AddrOf: return elementAddress(static_cast<uint32_t>(e.local), ast::localAt(module_, &fn_, e.local).type, e.offset, lowerExpr(*e.operands[0]));
+      case ExprKind::StrLit: return stringAddress(strings_.intern(e.name));
+      case ExprKind::FuncAddr: return functionAddress(e.name);
+      case ExprKind::CallPtr: return lowerIndirectCall(e);
+      case ExprKind::FieldAddr: return offsetAddress(static_cast<uint32_t>(e.local), e.offset);
+      case ExprKind::PtrLoad: return pointerLoad(e.type, lowerExpr(*e.operands[0]));
+      case ExprKind::PtrAdd: {
+        Value pointer = lowerExpr(*e.operands[0]);
+        return pointerAdd(e.castTo, pointer, lowerExpr(*e.operands[1]));
+      }
+      case ExprKind::Index: return loadElement(static_cast<uint32_t>(e.local), e.type, lowerExpr(*e.operands[0]));
       default: throw std::logic_error("literal without a constant value");
     }
   }
@@ -201,7 +356,7 @@ class FunctionLowerer {
   Value lowerUnary(const Expr& e) {
     Value operand = lowerExpr(*e.operands[0]);
     switch (e.unary) {
-      case UnaryKind::Neg: return binary(BinOp::Sub, e.type, Value::constant(e.type, 0), operand);
+      case UnaryKind::Neg: return binary(BinOp::Sub, e.type, Value::constant(e.type, isFloat(e.type) ? floatBits(e.type, -0.0) : 0), operand);
       case UnaryKind::Not: return binary(BinOp::Xor, Type::Bool, operand, Value::constant(Type::Bool, 1));
       case UnaryKind::BitNot: return binary(BinOp::Xor, e.type, operand, Value::constant(e.type, ~uint64_t{0}));
     }
@@ -262,10 +417,22 @@ class FunctionLowerer {
 
 }
 
+Function externDeclaration(const ast::Function& f) {
+  Function out;
+  out.name = f.name;
+  out.ret = f.ret;
+  for (const ast::Param& p : f.params) out.params.push_back(p.type);
+  return out;
+}
+
 Module lower(const ast::Module& module) {
   Module out;
   out.name = module.name;
-  for (const ast::Function& f : module.functions) out.functions.push_back(FunctionLowerer(f).run());
+  StringPool strings(out.strings);
+  for (const ast::Static& s : module.statics) out.statics.push_back(storageSlot(s.local));
+  for (const ast::Function& f : module.functions) {
+    out.functions.push_back(f.isExtern ? externDeclaration(f) : FunctionLowerer(module, f, strings).run());
+  }
   return out;
 }
 

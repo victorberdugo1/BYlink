@@ -20,6 +20,7 @@ std::optional<Value> foldInstr(const Instr& in) {
     case Opcode::Compare:
       return Value::constant(Type::Bool, evalCompare(in.cmp, in.type, in.operands[0].bits, in.operands[1].bits) ? 1 : 0);
     case Opcode::Cast:
+      if (in.type == Type::Ptr) return std::nullopt;
       return Value::constant(in.type, evalCast(in.fromType, in.type, in.operands[0].bits));
     default:
       return std::nullopt;
@@ -119,7 +120,9 @@ void optimizeFunction(Function& f) {
 }
 
 void optimize(Module& module) {
-  for (Function& f : module.functions) optimizeFunction(f);
+  for (Function& f : module.functions) {
+    if (!f.isExtern()) optimizeFunction(f);
+  }
 }
 
 }

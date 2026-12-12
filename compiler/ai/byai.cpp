@@ -3,6 +3,7 @@
 #include <array>
 #include <cctype>
 #include <set>
+#include <stdexcept>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,9 +29,10 @@ struct BinaryName {
   const char* name;
 };
 
-constexpr std::array<BinaryName, 16> kBinaryNames{{
+constexpr std::array<BinaryName, 18> kBinaryNames{{
     {BinaryKind::Add, "add"}, {BinaryKind::Sub, "sub"}, {BinaryKind::Mul, "mul"}, {BinaryKind::Div, "div"},
     {BinaryKind::Rem, "rem"}, {BinaryKind::BitAnd, "and"}, {BinaryKind::BitOr, "or"}, {BinaryKind::BitXor, "xor"},
+    {BinaryKind::Shl, "shl"}, {BinaryKind::Shr, "shr"},
     {BinaryKind::Eq, "eq"}, {BinaryKind::Ne, "ne"}, {BinaryKind::Lt, "lt"}, {BinaryKind::Le, "le"},
     {BinaryKind::Gt, "gt"}, {BinaryKind::Ge, "ge"}, {BinaryKind::LogAnd, "land"}, {BinaryKind::LogOr, "lor"},
 }};
@@ -58,20 +60,32 @@ const char* unaryName(UnaryKind kind) {
 
 const std::unordered_set<std::string>& reservedWords() {
   static const std::unordered_set<std::string> words = [] {
-    std::unordered_set<std::string> set{"byai", "module", "const", "fn", "let", "mut", "set", "if", "else", "while", "scope",
-                                        "end", "ret", "break", "continue", "call", "cast", "true", "false"};
+    std::unordered_set<std::string> set{"byai", "module", "const", "fn", "extern", "let", "mut", "set", "if", "else", "while", "scope",
+                                        "end", "ret", "break", "continue", "call", "cast", "true", "false", "arr", "setat", "at", "null", "addr", "peek", "poke", "padd", "blob", "addrat", "addrelem", "fnaddr", "callp", "copy", "static", "str"};
     for (const auto& b : kBinaryNames) set.insert(b.name);
     for (const auto& u : kUnaryNames) set.insert(u.name);
-    for (const char* t : {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "void"}) set.insert(t);
+    for (const char* t : {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "ptr", "bool", "void"}) set.insert(t);
     return set;
   }();
   return words;
+}
+
+std::string hexBytes(const std::string& bytes) {
+  if (bytes.empty()) return "-";
+  static const char* digits = "0123456789abcdef";
+  std::string out;
+  for (unsigned char c : bytes) {
+    out += digits[c >> 4];
+    out += digits[c & 15];
+  }
+  return out;
 }
 
 class Renamer {
  public:
   explicit Renamer(const ast::Module& module) {
     for (const auto& c : module.consts) collect(c.name);
+    for (const auto& s : module.statics) collect(s.local.name);
     for (const auto& c : module.consts) collectExpr(*c.init);
     for (const auto& f : module.functions) {
       for (const auto& p : f.params) collect(p.name);
@@ -99,13 +113,14 @@ class Renamer {
   void collect(const std::string& name) { used_.insert(name); }
 
   void collectExpr(const Expr& e) {
-    if (e.kind == ExprKind::Ident) collect(e.name);
+    if (e.kind == ExprKind::Ident || e.kind == ExprKind::Index || e.kind == ExprKind::AddrOf || e.kind == ExprKind::FieldAddr) collect(e.name);
     for (const auto& o : e.operands) collectExpr(*o);
   }
 
   void collectList(const StmtList& list) {
     for (const auto& s : list) {
-      if (s->kind == StmtKind::Let || s->kind == StmtKind::Assign) collect(s->name);
+      if (s->kind == StmtKind::Let || s->kind == StmtKind::Assign || s->kind == StmtKind::AssignIndex) collect(s->name);
+      if (s->index) collectExpr(*s->index);
       if (s->expr) collectExpr(*s->expr);
       collectList(s->body);
       collectList(s->elseBody);
@@ -124,6 +139,14 @@ class Printer {
       expr(*c.init);
       out_ << "\n";
     }
+    for (const auto& s : module_.statics) {
+      const ast::Local& v = s.local;
+      out_ << "static " << names_.apply(v.name) << " ";
+      if (v.blobBytes > 0) out_ << "blob " << v.blobBytes;
+      else if (v.arrayLength > 0) out_ << "arr " << typeName(v.type) << " " << v.arrayLength;
+      else out_ << typeName(v.type);
+      out_ << "\n";
+    }
     for (const auto& f : module_.functions) function(f);
     return out_.str();
   }
@@ -134,6 +157,13 @@ class Printer {
   std::ostringstream out_;
 
   void function(const ast::Function& f) {
+    if (f.isExtern) {
+      out_ << "extern " << f.name;
+      for (size_t i = 0; i < f.params.size(); ++i) out_ << " a" << i << ":" << typeName(f.params[i].type);
+      if (f.ret != Type::Void) out_ << " > " << typeName(f.ret);
+      out_ << "\n";
+      return;
+    }
     out_ << "fn " << f.name;
     for (const auto& p : f.params) out_ << " " << names_.apply(p.name) << ":" << typeName(p.type);
     if (f.ret != Type::Void) out_ << " > " << typeName(f.ret);
@@ -149,12 +179,42 @@ class Printer {
   void stmt(const Stmt& s) {
     switch (s.kind) {
       case StmtKind::Let:
+        if (s.blobBytes > 0) {
+          out_ << "blob " << names_.apply(s.name) << " " << s.blobBytes << "\n";
+          break;
+        }
+        if (s.arrayLength > 0) {
+          out_ << "arr " << names_.apply(s.name) << " " << typeName(s.declType) << " " << s.arrayLength << "\n";
+          break;
+        }
         out_ << (s.isMutable ? "mut " : "let ") << names_.apply(s.name) << " " << typeName(s.declType) << " ";
         expr(*s.expr);
         out_ << "\n";
         break;
       case StmtKind::Assign:
         out_ << "set " << names_.apply(s.name) << " ";
+        expr(*s.expr);
+        out_ << "\n";
+        break;
+      case StmtKind::AssignIndex:
+        out_ << "setat " << names_.apply(s.name) << " ";
+        expr(*s.index);
+        out_ << " ";
+        expr(*s.expr);
+        out_ << "\n";
+        break;
+      case StmtKind::AssignField: throw std::logic_error("struct field assignment was not resolved by analysis");
+      case StmtKind::PtrCopy:
+        out_ << "copy " << s.blobBytes << " ";
+        expr(*s.index);
+        out_ << " ";
+        expr(*s.expr);
+        out_ << "\n";
+        break;
+      case StmtKind::PtrStore:
+        out_ << "poke " << typeName(s.declType) << " ";
+        expr(*s.index);
+        out_ << " ";
         expr(*s.expr);
         out_ << "\n";
         break;
@@ -204,8 +264,36 @@ class Printer {
         out_ << (e.negative ? "-" : "") << e.magnitude;
         if (e.suffix) out_ << typeName(*e.suffix);
         break;
+      case ExprKind::FloatLit:
+        out_ << (e.negative ? "-" : "") << e.name;
+        if (e.suffix) out_ << typeName(*e.suffix);
+        break;
       case ExprKind::BoolLit: out_ << (e.boolValue ? "true" : "false"); break;
       case ExprKind::Ident: out_ << names_.apply(e.name); break;
+      case ExprKind::Field:
+      case ExprKind::SizeOf: throw std::logic_error("struct expression was not resolved by analysis");
+      case ExprKind::StrLit: out_ << "str " << hexBytes(e.name); break;
+      case ExprKind::NullLit: out_ << "null"; break;
+      case ExprKind::FieldAddr: out_ << "addrat " << names_.apply(e.name) << " " << e.offset; break;
+      case ExprKind::AddrOf:
+        out_ << (e.offset > 0 ? "addrelem " : "addr ") << names_.apply(e.name) << " ";
+        if (e.offset > 0) out_ << e.offset << " ";
+        expr(*e.operands[0]);
+        break;
+      case ExprKind::PtrLoad:
+        out_ << "peek " << typeName(e.castTo) << " ";
+        expr(*e.operands[0]);
+        break;
+      case ExprKind::PtrAdd:
+        out_ << "padd " << typeName(e.castTo) << " ";
+        expr(*e.operands[0]);
+        out_ << " ";
+        expr(*e.operands[1]);
+        break;
+      case ExprKind::Index:
+        out_ << "at " << names_.apply(e.name) << " ";
+        expr(*e.operands[0]);
+        break;
       case ExprKind::Unary:
         out_ << unaryName(e.unary) << " ";
         expr(*e.operands[0]);
@@ -218,6 +306,14 @@ class Printer {
         break;
       case ExprKind::Call:
         out_ << "call " << e.name;
+        for (const auto& a : e.operands) {
+          out_ << " ";
+          expr(*a);
+        }
+        break;
+      case ExprKind::FuncAddr: out_ << "fnaddr " << e.name; break;
+      case ExprKind::CallPtr:
+        out_ << "callp " << typeName(e.castTo) << " " << e.operands.size() - 1;
         for (const auto& a : e.operands) {
           out_ << " ";
           expr(*a);
@@ -255,9 +351,10 @@ class Decoder {
     noMore(m, 2);
     while (pos_ < lines_.size()) {
       Line& line = lines_[pos_];
-      if (line.words[0].text == "fn") function(module);
+      if (line.words[0].text == "fn" || line.words[0].text == "extern") function(module);
       else if (line.words[0].text == "const") constant(module);
-      else fail(line, 0, "expected 'fn' or 'const' but found '" + line.words[0].text + "'");
+      else if (line.words[0].text == "static") staticVariable(module);
+      else fail(line, 0, "expected 'fn', 'extern', 'const' or 'static' but found '" + line.words[0].text + "'");
     }
     return module;
   }
@@ -310,7 +407,7 @@ class Decoder {
 
   void prescan() {
     for (const Line& line : lines_) {
-      if (line.words[0].text != "fn" || line.words.size() < 2) continue;
+      if ((line.words[0].text != "fn" && line.words[0].text != "extern") || line.words.size() < 2) continue;
       size_t params = 0;
       for (size_t i = 2; i < line.words.size() && line.words[i].text != ">"; ++i) ++params;
       arity_.emplace(line.words[1].text, params);
@@ -369,6 +466,39 @@ class Decoder {
     return *t;
   }
 
+  static int hexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  }
+
+  static std::string hexString(const Line& line, size_t index) {
+    if (index >= line.words.size()) fail(line, index, "expected string bytes in hexadecimal, or '-' for an empty string");
+    const std::string& w = line.words[index].text;
+    if (w == "-") return std::string();
+    if (w.size() % 2 != 0 || w.size() / 2 > kMaxStringBytes) fail(line, index, "string bytes must be an even number of hexadecimal digits, at most " + std::to_string(kMaxStringBytes) + " bytes");
+    std::string out;
+    for (size_t i = 0; i < w.size(); i += 2) {
+      int high = hexDigit(w[i]);
+      int low = hexDigit(w[i + 1]);
+      if (high < 0 || low < 0) fail(line, index, "invalid hexadecimal string '" + w + "'");
+      out += static_cast<char>(high * 16 + low);
+    }
+    return out;
+  }
+
+  static uint32_t boundedCount(const Line& line, size_t index, const char* what, uint32_t maximum, uint32_t minimum = 1) {
+    if (index >= line.words.size()) fail(line, index, std::string("expected ") + what);
+    const std::string& w = line.words[index].text;
+    bool digits = !w.empty() && w.size() <= 6 && w.find_first_not_of("0123456789") == std::string::npos;
+    unsigned long value = digits ? std::stoul(w) : 0;
+    if (!digits || value < minimum || value > maximum) {
+      fail(line, index, std::string(what) + " must be between " + std::to_string(minimum) + " and " + std::to_string(maximum));
+    }
+    return static_cast<uint32_t>(value);
+  }
+
   void constant(ast::Module& module) {
     Line& line = lines_[pos_++];
     ast::Const c;
@@ -381,10 +511,31 @@ class Decoder {
     module.consts.push_back(std::move(c));
   }
 
+  void staticVariable(ast::Module& module) {
+    Line& line = lines_[pos_++];
+    ast::Static s;
+    s.loc = locOf(line, 0);
+    s.local.name = freeName(line, 1, "a static variable name");
+    s.local.isMutable = true;
+    if (line.words.size() > 2 && line.words[2].text == "blob") {
+      s.local.blobBytes = boundedCount(line, 3, "a blob size", kMaxBlobBytes);
+      noMore(line, 4);
+    } else if (line.words.size() > 2 && line.words[2].text == "arr") {
+      s.local.type = typeAt(line, 3, false);
+      s.local.arrayLength = boundedCount(line, 4, "an array length", kMaxArrayLength);
+      noMore(line, 5);
+    } else {
+      s.local.type = typeAt(line, 2, false);
+      noMore(line, 3);
+    }
+    module.statics.push_back(std::move(s));
+  }
+
   void function(ast::Module& module) {
     Line& line = lines_[pos_++];
     ast::Function f;
     f.loc = locOf(line, 0);
+    f.isExtern = line.words[0].text == "extern";
     f.name = identifier(line, 1, "a function name");
     size_t i = 2;
     for (; i < line.words.size() && line.words[i].text != ">"; ++i) {
@@ -404,7 +555,7 @@ class Decoder {
       f.ret = typeAt(line, i + 1, true);
       noMore(line, i + 2);
     }
-    f.body = body(false).first;
+    if (!f.isExtern) f.body = body(false).first;
     module.functions.push_back(std::move(f));
   }
 
@@ -456,6 +607,50 @@ class Decoder {
       noMore(line, cursor);
       return s;
     }
+    if (head == "arr") {
+      StmtPtr s = makeStmt(StmtKind::Let, line);
+      s->isMutable = true;
+      s->name = freeName(line, 1, "an array name");
+      s->declType = typeAt(line, 2, false);
+      s->arrayLength = boundedCount(line, 3, "an array length", kMaxArrayLength);
+      noMore(line, 4);
+      return s;
+    }
+    if (head == "blob") {
+      StmtPtr s = makeStmt(StmtKind::Let, line);
+      s->isMutable = true;
+      s->name = freeName(line, 1, "a blob name");
+      s->blobBytes = boundedCount(line, 2, "a blob size", kMaxBlobBytes);
+      noMore(line, 3);
+      return s;
+    }
+    if (head == "setat") {
+      StmtPtr s = makeStmt(StmtKind::AssignIndex, line);
+      s->name = freeName(line, 1, "an array name");
+      size_t cursor = 2;
+      s->index = expression(line, cursor);
+      s->expr = expression(line, cursor);
+      noMore(line, cursor);
+      return s;
+    }
+    if (head == "copy") {
+      StmtPtr s = makeStmt(StmtKind::PtrCopy, line);
+      s->blobBytes = boundedCount(line, 1, "a copy size", kMaxBlobBytes);
+      size_t cursor = 2;
+      s->index = expression(line, cursor);
+      s->expr = expression(line, cursor);
+      noMore(line, cursor);
+      return s;
+    }
+    if (head == "poke") {
+      StmtPtr s = makeStmt(StmtKind::PtrStore, line);
+      s->declType = typeAt(line, 1, false);
+      size_t cursor = 2;
+      s->index = expression(line, cursor);
+      s->expr = expression(line, cursor);
+      noMore(line, cursor);
+      return s;
+    }
     if (head == "set") {
       StmtPtr s = makeStmt(StmtKind::Assign, line);
       s->name = freeName(line, 1, "a variable name");
@@ -503,7 +698,7 @@ class Decoder {
       noMore(line, 1);
       return s;
     }
-    if (head == "call") {
+    if (head == "call" || head == "callp") {
       StmtPtr s = makeStmt(StmtKind::Call, line);
       size_t cursor = 0;
       s->expr = expression(line, cursor);
@@ -552,6 +747,62 @@ class Decoder {
       e->operands.push_back(expression(line, cursor));
       return e;
     }
+    if (w == "str") {
+      ExprPtr e = makeExpr(ExprKind::StrLit, line, at);
+      e->name = hexString(line, cursor);
+      ++cursor;
+      return e;
+    }
+    if (w == "null") return makeExpr(ExprKind::NullLit, line, at);
+    if (w == "addrat") {
+      ExprPtr e = makeExpr(ExprKind::FieldAddr, line, at);
+      e->name = identifier(line, cursor, "a blob name");
+      ++cursor;
+      e->offset = boundedCount(line, cursor, "an offset", kMaxBlobBytes - 1, 0);
+      ++cursor;
+      return e;
+    }
+    if (w == "addr" || w == "addrelem") {
+      ExprPtr e = makeExpr(ExprKind::AddrOf, line, at);
+      e->name = identifier(line, cursor, "an array name");
+      ++cursor;
+      if (w == "addrelem") {
+        e->offset = boundedCount(line, cursor, "an element stride", kMaxBlobBytes);
+        ++cursor;
+      }
+      e->operands.push_back(expression(line, cursor));
+      return e;
+    }
+    if (w == "peek" || w == "padd") {
+      ExprPtr e = makeExpr(w == "peek" ? ExprKind::PtrLoad : ExprKind::PtrAdd, line, at);
+      e->castTo = typeAt(line, cursor, false);
+      ++cursor;
+      e->operands.push_back(expression(line, cursor));
+      if (w == "padd") e->operands.push_back(expression(line, cursor));
+      return e;
+    }
+    if (w == "at") {
+      ExprPtr e = makeExpr(ExprKind::Index, line, at);
+      e->name = identifier(line, cursor, "an array name");
+      ++cursor;
+      e->operands.push_back(expression(line, cursor));
+      return e;
+    }
+    if (w == "fnaddr") {
+      ExprPtr e = makeExpr(ExprKind::FuncAddr, line, at);
+      e->name = identifier(line, cursor, "a function name");
+      ++cursor;
+      return e;
+    }
+    if (w == "callp") {
+      ExprPtr e = makeExpr(ExprKind::CallPtr, line, at);
+      e->castTo = typeAt(line, cursor, true);
+      ++cursor;
+      size_t count = boundedCount(line, cursor, "an argument count", kMaxIndirectArguments, 0);
+      ++cursor;
+      for (size_t i = 0; i <= count; ++i) e->operands.push_back(expression(line, cursor));
+      return e;
+    }
     if (w == "call") {
       ExprPtr e = makeExpr(ExprKind::Call, line, at);
       e->name = identifier(line, cursor, "a function name");
@@ -568,15 +819,31 @@ class Decoder {
     return e;
   }
 
+  ExprPtr floatLiteral(const Line& line, size_t at, const std::string& w, size_t start, size_t length) {
+    ExprPtr e = makeExpr(ExprKind::FloatLit, line, at);
+    e->negative = start == 1;
+    e->name = w.substr(start, length);
+    if (start + length < w.size()) {
+      auto t = typeFromName(w.substr(start + length));
+      if (!t || !isFloat(*t)) fail(line, at, "invalid float literal '" + w + "'");
+      e->suffix = *t;
+    }
+    return e;
+  }
+
   ExprPtr literal(const Line& line, size_t at) {
     std::string w = line.words[at].text;
-    ExprPtr e = makeExpr(ExprKind::IntLit, line, at);
     size_t i = 0;
-    if (w[0] == '-') {
-      e->negative = true;
-      i = 1;
-    }
+    bool negative = w[0] == '-';
+    if (negative) i = 1;
     bool hex = w.size() > i + 1 && w[i] == '0' && (w[i + 1] == 'x' || w[i + 1] == 'X');
+    if (!hex) {
+      NumberSpan span = scanDecimalNumber(std::string_view(w).substr(i));
+      bool floatSuffix = i + span.length < w.size() && typeFromName(w.substr(i + span.length)) && isFloat(*typeFromName(w.substr(i + span.length)));
+      if (span.isFloat || floatSuffix) return floatLiteral(line, at, w, i, span.length);
+    }
+    ExprPtr e = makeExpr(ExprKind::IntLit, line, at);
+    e->negative = negative;
     if (hex) i += 2;
     size_t digitsStart = i;
     uint64_t value = 0;
@@ -595,7 +862,7 @@ class Decoder {
     if (i == digitsStart) fail(line, at, "invalid integer literal '" + w + "'");
     if (i < w.size()) {
       auto t = typeFromName(w.substr(i));
-      if (!t || *t == Type::Void || *t == Type::Bool) fail(line, at, "invalid integer literal '" + w + "'");
+      if (!t || !isInteger(*t)) fail(line, at, "invalid integer literal '" + w + "'");
       e->suffix = *t;
     }
     e->magnitude = value;

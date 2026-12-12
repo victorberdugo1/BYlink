@@ -13,11 +13,13 @@ namespace {
 constexpr char kMagic[4] = {'B', 'Y', 'I', 'R'};
 constexpr size_t kMaxFileBytes = size_t{64} << 20;
 
-constexpr std::array<Type, 10> kWireTypes{Type::I8, Type::I16, Type::I32, Type::I64, Type::U8, Type::U16, Type::U32, Type::U64, Type::Bool, Type::Void};
-constexpr std::array<BinOp, 8> kWireBinOps{BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem, BinOp::And, BinOp::Or, BinOp::Xor};
+constexpr std::array<Type, 13> kWireTypes{Type::I8, Type::I16, Type::I32, Type::I64, Type::U8, Type::U16, Type::U32, Type::U64, Type::Bool, Type::Void, Type::F32, Type::F64, Type::Ptr};
+constexpr std::array<BinOp, 10> kWireBinOps{BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::Shr};
 constexpr std::array<CmpOp, 6> kWireCmpOps{CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge};
-constexpr std::array<ir::Opcode, 9> kWireOpcodes{ir::Opcode::Binary, ir::Opcode::Compare, ir::Opcode::Cast, ir::Opcode::Load, ir::Opcode::Store,
-                                                 ir::Opcode::Call,   ir::Opcode::Br,      ir::Opcode::CondBr, ir::Opcode::Ret};
+constexpr std::array<ir::Opcode, 21> kWireOpcodes{ir::Opcode::Binary, ir::Opcode::Compare, ir::Opcode::Cast, ir::Opcode::Load, ir::Opcode::Store,
+                                                 ir::Opcode::Call,   ir::Opcode::Br,      ir::Opcode::CondBr, ir::Opcode::Ret,
+                                                 ir::Opcode::LoadElem, ir::Opcode::StoreElem, ir::Opcode::Zero,
+                                                 ir::Opcode::ElemAddr, ir::Opcode::PtrLoad, ir::Opcode::PtrStore, ir::Opcode::PtrAdd, ir::Opcode::OffAddr, ir::Opcode::StrAddr, ir::Opcode::FuncAddr, ir::Opcode::CallPtr, ir::Opcode::MemCopy};
 
 template <typename T, size_t N>
 uint8_t toWire(const std::array<T, N>& table, T value) {
@@ -174,6 +176,51 @@ void writeInstr(Writer& w, const ir::Module& module, const ir::Instr& in) {
       w.varint(in.slot);
       w.value(in.operands[0]);
       break;
+    case ir::Opcode::LoadElem:
+      w.type(in.type);
+      w.varint(*in.dst);
+      w.varint(in.slot);
+      w.value(in.operands[0]);
+      break;
+    case ir::Opcode::StoreElem:
+      w.type(in.type);
+      w.varint(in.slot);
+      w.value(in.operands[0]);
+      w.value(in.operands[1]);
+      break;
+    case ir::Opcode::Zero: w.varint(in.slot); break;
+    case ir::Opcode::ElemAddr:
+      w.type(in.type);
+      w.varint(*in.dst);
+      w.varint(in.slot);
+      w.varint(in.offset);
+      w.value(in.operands[0]);
+      break;
+    case ir::Opcode::StrAddr:
+      w.varint(*in.dst);
+      w.varint(in.stringIndex);
+      break;
+    case ir::Opcode::OffAddr:
+      w.varint(*in.dst);
+      w.varint(in.slot);
+      w.varint(in.offset);
+      break;
+    case ir::Opcode::PtrLoad:
+      w.type(in.type);
+      w.varint(*in.dst);
+      w.value(in.operands[0]);
+      break;
+    case ir::Opcode::PtrStore:
+      w.type(in.type);
+      w.value(in.operands[0]);
+      w.value(in.operands[1]);
+      break;
+    case ir::Opcode::PtrAdd:
+      w.type(in.type);
+      w.varint(*in.dst);
+      w.value(in.operands[0]);
+      w.value(in.operands[1]);
+      break;
     case ir::Opcode::Call: {
       size_t index = 0;
       while (module.functions[index].name != in.callee) ++index;
@@ -184,6 +231,24 @@ void writeInstr(Writer& w, const ir::Module& module, const ir::Instr& in) {
       for (const ir::Value& v : in.operands) w.value(v);
       break;
     }
+    case ir::Opcode::MemCopy:
+      w.varint(in.offset);
+      w.value(in.operands[0]);
+      w.value(in.operands[1]);
+      break;
+    case ir::Opcode::FuncAddr: {
+      size_t index = 0;
+      while (module.functions[index].name != in.callee) ++index;
+      w.varint(*in.dst);
+      w.varint(index);
+      break;
+    }
+    case ir::Opcode::CallPtr:
+      w.type(in.type);
+      if (in.type != Type::Void) w.varint(*in.dst);
+      w.varint(in.operands.size());
+      for (const ir::Value& v : in.operands) w.value(v);
+      break;
     case ir::Opcode::Br: w.varint(in.target0); break;
     case ir::Opcode::CondBr:
       w.value(in.operands[0]);
@@ -195,6 +260,24 @@ void writeInstr(Writer& w, const ir::Module& module, const ir::Instr& in) {
       if (in.type != Type::Void) w.value(in.operands[0]);
       break;
   }
+}
+
+void writeSlots(Writer& w, const std::vector<ir::Slot>& slots) {
+  w.varint(slots.size());
+  for (const ir::Slot& s : slots) {
+    w.type(s.type);
+    w.varint(s.length);
+  }
+}
+
+std::vector<ir::Slot> readSlots(Reader& r) {
+  std::vector<ir::Slot> slots;
+  uint32_t count = r.count();
+  for (uint32_t i = 0; i < count; ++i) {
+    Type type = r.type();
+    slots.push_back(ir::Slot{type, r.index32()});
+  }
+  return slots;
 }
 
 struct PendingCall {
@@ -241,6 +324,49 @@ ir::Instr readInstr(Reader& r, size_t fnIndex, size_t blockIndex, size_t instrIn
       in.slot = r.index32();
       in.operands = {r.value()};
       break;
+    case ir::Opcode::LoadElem:
+      in.type = r.type();
+      in.dst = r.index32();
+      in.slot = r.index32();
+      in.operands = {r.value()};
+      break;
+    case ir::Opcode::StoreElem: {
+      in.type = r.type();
+      in.slot = r.index32();
+      ir::Value index = r.value();
+      in.operands = {index, r.value()};
+      break;
+    }
+    case ir::Opcode::Zero: in.slot = r.index32(); break;
+    case ir::Opcode::ElemAddr:
+      in.type = r.type();
+      in.dst = r.index32();
+      in.slot = r.index32();
+      in.offset = r.index32();
+      in.operands = {r.value()};
+      break;
+    case ir::Opcode::StrAddr:
+      in.dst = r.index32();
+      in.stringIndex = r.index32();
+      break;
+    case ir::Opcode::OffAddr:
+      in.dst = r.index32();
+      in.slot = r.index32();
+      in.offset = r.index32();
+      break;
+    case ir::Opcode::PtrLoad:
+      in.type = r.type();
+      in.dst = r.index32();
+      in.operands = {r.value()};
+      break;
+    case ir::Opcode::PtrStore:
+    case ir::Opcode::PtrAdd: {
+      in.type = r.type();
+      if (in.op == ir::Opcode::PtrAdd) in.dst = r.index32();
+      ir::Value first = r.value();
+      in.operands = {first, r.value()};
+      break;
+    }
     case ir::Opcode::Call: {
       in.type = r.type();
       uint32_t callee = r.index32();
@@ -248,6 +374,25 @@ ir::Instr readInstr(Reader& r, size_t fnIndex, size_t blockIndex, size_t instrIn
       uint32_t n = r.count();
       for (uint32_t i = 0; i < n; ++i) in.operands.push_back(r.value());
       calls.push_back({fnIndex, blockIndex, instrIndex, callee});
+      break;
+    }
+    case ir::Opcode::MemCopy: {
+      in.offset = r.index32();
+      ir::Value first = r.value();
+      in.operands = {first, r.value()};
+      break;
+    }
+    case ir::Opcode::FuncAddr: {
+      in.dst = r.index32();
+      uint32_t callee = r.index32();
+      calls.push_back({fnIndex, blockIndex, instrIndex, callee});
+      break;
+    }
+    case ir::Opcode::CallPtr: {
+      in.type = r.type();
+      if (in.type != Type::Void) in.dst = r.index32();
+      uint32_t n = r.count();
+      for (uint32_t i = 0; i < n; ++i) in.operands.push_back(r.value());
       break;
     }
     case ir::Opcode::Br: in.target0 = r.index32(); break;
@@ -272,14 +417,16 @@ std::string encodeBinary(const ir::Module& module) {
   w.raw(kMagic, sizeof(kMagic));
   w.byte(kBybVersion);
   w.string(module.name);
+  w.varint(module.strings.size());
+  for (const std::string& s : module.strings) w.string(s);
+  writeSlots(w, module.statics);
   w.varint(module.functions.size());
   for (const ir::Function& fn : module.functions) {
     w.string(fn.name);
     w.varint(fn.params.size());
     for (Type t : fn.params) w.type(t);
     w.type(fn.ret);
-    w.varint(fn.slots.size());
-    for (Type t : fn.slots) w.type(t);
+    writeSlots(w, fn.slots);
     w.varint(fn.regCount);
     w.varint(fn.blocks.size());
     for (const ir::Block& b : fn.blocks) {
@@ -300,6 +447,9 @@ ir::Module decodeBinary(const std::string& bytes) {
   if (version != kBybVersion) r.fail("unsupported version " + std::to_string(version));
   ir::Module module;
   module.name = r.string();
+  uint32_t stringCount = r.count();
+  for (uint32_t i = 0; i < stringCount; ++i) module.strings.push_back(r.string());
+  module.statics = readSlots(r);
   uint32_t functionCount = r.count();
   std::vector<PendingCall> calls;
   for (uint32_t f = 0; f < functionCount; ++f) {
@@ -308,8 +458,7 @@ ir::Module decodeBinary(const std::string& bytes) {
     uint32_t params = r.count();
     for (uint32_t i = 0; i < params; ++i) fn.params.push_back(r.type());
     fn.ret = r.type();
-    uint32_t slots = r.count();
-    for (uint32_t i = 0; i < slots; ++i) fn.slots.push_back(r.type());
+    fn.slots = readSlots(r);
     fn.regCount = r.index32();
     uint32_t blocks = r.count();
     for (uint32_t b = 0; b < blocks; ++b) {

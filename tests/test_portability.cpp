@@ -23,7 +23,7 @@ std::string bytes(std::initializer_list<int> values) {
   return out;
 }
 
-const std::string kHeader = bytes({'B', 'Y', 'I', 'R', 0});
+const std::string kHeader = bytes({'B', 'Y', 'I', 'R', 9});
 
 bool decodeFails(const std::string& data) {
   try {
@@ -106,28 +106,28 @@ void expectObjectFormat(const Target& target, const std::string& object) {
 
 TEST(byb_golden_bytes_are_pinned_by_the_specification) {
   std::string hello = compileToByb("module hello;\nfn main() -> i32 { return 42; }\n", OptLevel::O0);
-  CHECK_EQ(hello, kHeader + bytes({5, 'h', 'e', 'l', 'l', 'o', 1, 4, 'm', 'a', 'i', 'n', 0, 2, 0, 0, 1, 1, 8, 2, 5, 0x54}));
+  CHECK_EQ(hello, kHeader + bytes({5, 'h', 'e', 'l', 'l', 'o', 0, 0, 1, 4, 'm', 'a', 'i', 'n', 0, 2, 0, 0, 1, 1, 8, 2, 5, 0x54}));
 
-  std::string sub = kHeader + bytes({1, 'm', 1, 4, 'm', 'a', 'i', 'n', 0, 2, 0, 1, 1, 2, 0, 2, 1, 0, 5, 0x0E, 5, 0x06, 8, 2, 4, 0});
+  std::string sub = kHeader + bytes({1, 'm', 0, 0, 1, 4, 'm', 'a', 'i', 'n', 0, 2, 0, 1, 1, 2, 0, 2, 1, 0, 5, 0x0E, 5, 0x06, 8, 2, 4, 0});
   ir::Module module = ai::decodeBinary(sub);
   CHECK_EQ(module.functions[0].blocks[0].instrs[0].bin == BinOp::Sub, true);
   CHECK_EQ(ai::encodeBinary(module), sub);
 
-  std::string wide = kHeader + bytes({1, 'm', 1, 1, 'f', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1});
+  std::string wide = kHeader + bytes({1, 'm', 0, 0, 1, 1, 'f', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1});
   CHECK_EQ(ai::encodeBinary(ai::decodeBinary(wide)), wide);
 }
 
 TEST(byb_decoder_rejects_non_canonical_and_hostile_encodings) {
-  std::string good = kHeader + bytes({1, 'm', 1, 1, 'f', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1});
+  std::string good = kHeader + bytes({1, 'm', 0, 0, 1, 1, 'f', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1});
   CHECK(!decodeFails(good));
   CHECK(decodeFails(kHeader + bytes({0x81, 0x00, 'm'})));
-  CHECK(decodeFails(bytes({'B', 'Y', 'I', 'R', 1}) + good.substr(5)));
-  CHECK(decodeFails(kHeader + bytes({1, 'm', 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})));
-  CHECK(decodeFails(kHeader + bytes({1, 'm', 1, 3, 'a', '"', 'b', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1})));
+  CHECK(decodeFails(bytes({'B', 'Y', 'I', 'R', 10}) + good.substr(5)));
+  CHECK(decodeFails(kHeader + bytes({1, 'm', 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F})));
+  CHECK(decodeFails(kHeader + bytes({1, 'm', 0, 0, 1, 3, 'a', '"', 'b', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1})));
   CHECK(decodeFails(kHeader + bytes({1, '1', 1, 1, 'f', 0, 7, 0, 0, 1, 1, 8, 7, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1})));
-  CHECK(decodeFails(kHeader + bytes({1, 'm', 1, 1, 'f', 0, 7, 0, 0, 1, 1, 9, 7, 0x0F})));
-  CHECK(decodeFails(kHeader + bytes({1, 'm', 1, 1, 'f', 0, 7, 0, 0, 1, 1, 6, 5})));
-  CHECK(decodeFails(kHeader + bytes({1, 'm', 1, 1, 'f', 0, 10, 0, 0, 1, 1, 8, 10})));
+  CHECK(decodeFails(kHeader + bytes({1, 'm', 0, 0, 1, 1, 'f', 0, 7, 0, 0, 1, 1, 9, 7, 0x0F})));
+  CHECK(decodeFails(kHeader + bytes({1, 'm', 0, 0, 1, 1, 'f', 0, 7, 0, 0, 1, 1, 6, 5})));
+  CHECK(decodeFails(kHeader + bytes({1, 'm', 0, 0, 1, 1, 'f', 0, 10, 0, 0, 1, 1, 8, 10})));
 }
 
 TEST(byb_decoder_rejects_oversized_input_without_parsing) {
@@ -136,7 +136,7 @@ TEST(byb_decoder_rejects_oversized_input_without_parsing) {
 }
 
 TEST(byb_roundtrip_is_stable_for_all_examples_at_every_level) {
-  const char* files[] = {"hello.by", "arithmetic.by", "functions.by", "control_flow.by"};
+  const char* files[] = {"hello.by", "arithmetic.by", "functions.by", "control_flow.by", "file_io.by"};
   const OptLevel levels[] = {OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3, OptLevel::Os};
   for (const char* file : files) {
     for (OptLevel level : levels) {
@@ -266,7 +266,7 @@ TEST(aarch64_linux_executable_runs_under_emulation) {
     const char* file;
     int expected;
   };
-  const Example examples[] = {{"hello.by", 42}, {"arithmetic.by", 54}, {"functions.by", 55}, {"control_flow.by", 56}};
+  const Example examples[] = {{"hello.by", 42}, {"arithmetic.by", 54}, {"functions.by", 55}, {"control_flow.by", 56}, {"file_io.by", 47}};
   const OptLevel levels[] = {OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3, OptLevel::Os};
   for (const Example& e : examples) {
     for (OptLevel level : levels) {

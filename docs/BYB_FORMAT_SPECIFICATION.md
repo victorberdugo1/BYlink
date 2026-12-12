@@ -1,4 +1,4 @@
-# BYB Format Specification, version 0
+# BYB Format Specification, version 9
 
 Status: **Implemented** (`compiler/ai/byb.cpp`). `.byb` is the binary serialization of target-independent BYlink IR. It contains no machine code and no target information.
 
@@ -15,16 +15,18 @@ Status: **Implemented** (`compiler/ai/byb.cpp`). `.byb` is the binary serializat
 
 ```
 file      = "BYIR" version module
-version   = 0x00
-module    = string(name) count(functions) function*
+version   = 0x01
+module    = string(name) count(strings) string* count(statics) slot* count(functions) function*
 function  = string(name)
             count(params) type*
             type(return)
-            count(slots) type*
+            count(slots) slot*
             index32(registerCount)
             count(blocks) block*
 block     = count(instructions) instruction*
 ```
+
+A `slot` is `type`, `index32 length`: length 0 is a scalar cell, 1..65536 with a value type an array of that many elements, and 1..65536 with type void a blob of that many bytes.
 
 Parameters occupy registers `0 .. params-1`. Slots `0 .. slots-1` are typed stack cells. Block 0 is the entry block.
 
@@ -37,13 +39,15 @@ Parameters occupy registers `0 .. params-1`. Slots `0 .. slots-1` are typed stac
 | 2 | i32 | 7 | u64 |
 | 3 | i64 | 8 | bool |
 | 4 | u8 | 9 | void |
+| 10 | f32 | 11 | f64 |
+| 12 | ptr |  |  |
 
 ### Operand (`value`)
 
 One tag byte `(typeCode << 1) | isConstant`, then:
 - register (`isConstant = 0`): `index32` register number;
 - constant of a signed type: `varint(zigzag(signed value))`;
-- constant of an unsigned type or `bool`: `varint(value)`.
+- constant of an unsigned type, `bool` or a float type: `varint(value)`, where a float constant is its IEEE 754 bit pattern (32 bits for f32, 64 bits for f64).
 
 A constant must fit its type exactly; otherwise it is rejected (this also keeps the encoding canonical).
 
@@ -62,10 +66,24 @@ Each starts with an opcode byte.
 | 6 | Br | `index32 target block` |
 | 7 | CondBr | `value` (bool), `index32 true block`, `index32 false block` |
 | 8 | Ret | `type`, `value` only if the type is not void |
+| 9 | LoadElem | `type`, `index32 dst`, `index32 slot`, `value` (index) |
+| 10 | StoreElem | `type`, `index32 slot`, `value` (index), `value` (stored) |
+| 11 | Zero | `index32 slot` |
+| 12 | ElemAddr | `type` (element, `void` for a blob), `index32 dst`, `index32 slot`, `index32 stride` (0 for arrays, element size in bytes for blobs), `value` (index) |
+| 13 | PtrLoad | `type`, `index32 dst`, `value` (pointer) |
+| 14 | PtrStore | `type`, `value` (pointer), `value` (stored) |
+| 17 | StrAddr | `index32 dst`, `index32 string index` |
+| 18 | FuncAddr | `index32 dst`, `index32 function index` |
+| 20 | MemCopy | `index32 byte count` (1..65536), `value` destination, `value` source |
+| 19 | CallPtr | `type` (result), `index32 dst` (omitted for `void`), `count n`, `n` values (the target pointer, then the arguments) |
+| 16 | OffAddr | `index32 dst`, `index32 slot`, `index32 byte offset` |
+| 15 | PtrAdd | `type` (element), `index32 dst`, `value` (pointer), `value` (offset) |
 
 Binary operation codes: 0 Add, 1 Sub, 2 Mul, 3 Div, 4 Rem, 5 And, 6 Or, 7 Xor. Comparison codes: 0 Eq, 1 Ne, 2 Lt, 3 Le, 4 Gt, 5 Ge. Signedness of a comparison or division comes from the type.
 
 These codes are fixed by explicit tables in the implementation, not by the order of C++ enumerators.
+
+A function with `count(blocks) = 0`, no slots and a register count of 0 is an external declaration (see the IR specification); it has no body bytes.
 
 ## Canonical form
 
@@ -73,7 +91,7 @@ For a given IR module there is exactly one encoding: shortest varints, one repre
 
 ## Decoder obligations
 
-The decoder rejects, with a diagnostic and without undefined behaviour: files over 64 MiB, bad magic, any version other than 0, truncated data, trailing bytes, non-minimal or overlong varints, counts larger than the remaining data, indices over 2^32 - 1, unknown type, opcode, binary-operation or comparison codes, constants that do not fit their type, calls to a function index that does not exist, and any module that fails `ir::verify` (invalid names, undefined or duplicate registers, type mismatches, bad branch targets, a block without a terminator, use not dominated by its definition, more than 16384 blocks per function, more than 2^24 registers).
+The decoder rejects, with a diagnostic and without undefined behaviour: files over 64 MiB, bad magic, any version other than 9, truncated data, trailing bytes, non-minimal or overlong varints, counts larger than the remaining data, indices over 2^32 - 1, unknown type, opcode, binary-operation or comparison codes, constants that do not fit their type, calls to a function index that does not exist, and any module that fails `ir::verify` (invalid names, undefined or duplicate registers, type mismatches, bad branch targets, a block without a terminator, use not dominated by its definition, more than 16384 blocks per function, more than 2^24 registers).
 
 ## Limits
 
@@ -86,4 +104,4 @@ The decoder rejects, with a diagnostic and without undefined behaviour: files ov
 
 ## Versioning and migration
 
-Only version 0 exists. The decoder rejects every other version. Any change to the layout, including adding a field, requires a new version number. Version 0 has **no** section table, extension mechanism, checksum or signature. Those are **Designed, not implemented**; adding them means defining version 1 and a migration path. A signature or a target-specific container, if ever added, must wrap or follow this IR, not alter it.
+Only version 9 exists (versions 0 to 8 predate static variables and floats, arrays, pointers, structs, strings, element strides, function pointers and memory copies and are no longer accepted). The decoder rejects every other version. Any change to the layout, including adding a field, requires a new version number. Version 9 has **no** section table, extension mechanism, checksum or signature. Those are **Designed, not implemented**; adding them means defining version 10 and a migration path. A signature or a target-specific container, if ever added, must wrap or follow this IR, not alter it.

@@ -36,11 +36,13 @@ std::optional<BinaryInfo> binaryInfo(Tok tok) {
     case Tok::Pipe: return BinaryInfo{BinaryKind::BitOr, 4};
     case Tok::Caret: return BinaryInfo{BinaryKind::BitXor, 5};
     case Tok::Amp: return BinaryInfo{BinaryKind::BitAnd, 6};
-    case Tok::Plus: return BinaryInfo{BinaryKind::Add, 7};
-    case Tok::Minus: return BinaryInfo{BinaryKind::Sub, 7};
-    case Tok::Star: return BinaryInfo{BinaryKind::Mul, 8};
-    case Tok::Slash: return BinaryInfo{BinaryKind::Div, 8};
-    case Tok::Percent: return BinaryInfo{BinaryKind::Rem, 8};
+    case Tok::Shl: return BinaryInfo{BinaryKind::Shl, 7};
+    case Tok::Shr: return BinaryInfo{BinaryKind::Shr, 7};
+    case Tok::Plus: return BinaryInfo{BinaryKind::Add, 8};
+    case Tok::Minus: return BinaryInfo{BinaryKind::Sub, 8};
+    case Tok::Star: return BinaryInfo{BinaryKind::Mul, 9};
+    case Tok::Slash: return BinaryInfo{BinaryKind::Div, 9};
+    case Tok::Percent: return BinaryInfo{BinaryKind::Rem, 9};
     default: return std::nullopt;
   }
 }
@@ -58,12 +60,16 @@ class Parser {
     module.name = expect(Tok::Ident, "a module name").text;
     expect(Tok::Semi, "';'");
     while (peek().kind != Tok::End) {
-      if (peek().kind == Tok::KwFn) {
+      if (peek().kind == Tok::KwFn || peek().kind == Tok::KwExtern) {
         module.functions.push_back(parseFunction());
+      } else if (peek().kind == Tok::KwStruct) {
+        module.structs.push_back(parseStruct());
       } else if (peek().kind == Tok::KwConst) {
         module.consts.push_back(parseConst());
+      } else if (peek().kind == Tok::KwStatic) {
+        module.statics.push_back(parseStatic());
       } else {
-        fail(peek(), "expected 'fn' or 'const' but found '" + peek().text + "'");
+        fail(peek(), "expected 'fn', 'extern', 'const', 'struct' or 'static' but found '" + peek().text + "'");
       }
     }
     return module;
@@ -119,6 +125,40 @@ class Parser {
     return *token.type;
   }
 
+  ast::StructDecl parseStruct() {
+    ast::StructDecl decl;
+    decl.loc = advance().loc;
+    decl.name = expect(Tok::Ident, "a struct name").text;
+    expect(Tok::LBrace, "'{'");
+    do {
+      ast::StructField field;
+      field.loc = peek().loc;
+      field.name = expect(Tok::Ident, "a field name").text;
+      expect(Tok::Colon, "':'");
+      field.type = parseType(false);
+      decl.fields.push_back(std::move(field));
+    } while (match(Tok::Comma));
+    expect(Tok::RBrace, "'}'");
+    return decl;
+  }
+
+  struct MemberRef {
+    Type type = Type::Void;
+    std::string structName;
+    std::string field;
+  };
+
+  MemberRef parseMemberRef(bool allowField) {
+    MemberRef ref;
+    if (peek().kind != Tok::Ident) {
+      ref.type = parseType(false);
+      return ref;
+    }
+    ref.structName = advance().text;
+    if (allowField && match(Tok::Dot)) ref.field = expect(Tok::Ident, "a field name").text;
+    return ref;
+  }
+
   ast::Const parseConst() {
     ast::Const c;
     c.loc = advance().loc;
@@ -133,7 +173,8 @@ class Parser {
 
   ast::Function parseFunction() {
     ast::Function f;
-    f.loc = advance().loc;
+    f.isExtern = match(Tok::KwExtern);
+    f.loc = expect(Tok::KwFn, "'fn'").loc;
     f.name = expect(Tok::Ident, "a function name").text;
     expect(Tok::LParen, "'('");
     if (peek().kind != Tok::RParen) {
@@ -142,13 +183,27 @@ class Parser {
         p.loc = peek().loc;
         p.name = expect(Tok::Ident, "a parameter name").text;
         expect(Tok::Colon, "':'");
-        p.type = parseType(false);
+        if (peek().kind == Tok::Ident) {
+          p.structName = advance().text;
+        } else {
+          p.type = parseType(false);
+        }
         f.params.push_back(std::move(p));
       } while (match(Tok::Comma));
     }
     expect(Tok::RParen, "')'");
-    f.ret = match(Tok::Arrow) ? parseType(true) : Type::Void;
-    f.body = parseBlock();
+    if (match(Tok::Arrow)) {
+      if (peek().kind == Tok::Ident) {
+        f.retStruct = advance().text;
+      } else {
+        f.ret = parseType(true);
+      }
+    }
+    if (f.isExtern) {
+      expect(Tok::Semi, "';'");
+    } else {
+      f.body = parseBlock();
+    }
     return f;
   }
 
@@ -190,11 +245,44 @@ class Parser {
         s->body = parseBlock();
         return s;
       }
+      case Tok::KwStore: return parsePtrStore();
+      case Tok::KwCopy: return parsePtrCopy();
+      case Tok::KwCallPtr: return parseCallStmt();
       case Tok::Ident:
         if (peek(1).kind == Tok::Assign) return parseAssign();
+        if (peek(1).kind == Tok::LBracket) return parseAssignIndex();
+        if (peek(1).kind == Tok::Dot) return parseAssignField();
         return parseCallStmt();
       default: fail(first, "expected a statement but found '" + first.text + "'");
     }
+  }
+
+  bool parseAggregateType(Type& type, std::string& structName, uint32_t& arrayLength) {
+    if (peek().kind == Tok::Ident) {
+      structName = advance().text;
+      return true;
+    }
+    if (!match(Tok::LBracket)) return false;
+    if (peek().kind == Tok::Ident) {
+      structName = advance().text;
+    } else {
+      type = parseType(false);
+    }
+    expect(Tok::Semi, "';'");
+    arrayLength = parseArrayLength();
+    expect(Tok::RBracket, "']'");
+    return true;
+  }
+
+  ast::Static parseStatic() {
+    ast::Static s;
+    s.loc = advance().loc;
+    s.local.name = expect(Tok::Ident, "a variable name").text;
+    s.local.isMutable = true;
+    expect(Tok::Colon, "':' (variables need an explicit type)");
+    if (!parseAggregateType(s.local.type, s.local.structName, s.local.arrayLength)) s.local.type = parseType(false);
+    expect(Tok::Semi, "';'");
+    return s;
   }
 
   StmtPtr parseLet() {
@@ -202,7 +290,109 @@ class Parser {
     s->isMutable = match(Tok::KwMut);
     s->name = expect(Tok::Ident, "a variable name").text;
     expect(Tok::Colon, "':' (variables need an explicit type)");
+    if (parseAggregateType(s->declType, s->structName, s->arrayLength)) {
+      expect(Tok::Semi, "';'");
+      return s;
+    }
     s->declType = parseType(false);
+    expect(Tok::Assign, "'='");
+    s->expr = parseExpr();
+    expect(Tok::Semi, "';'");
+    return s;
+  }
+
+  StmtPtr parsePtrStore() {
+    StmtPtr s = makeStmt(StmtKind::PtrStore, advance().loc);
+    expect(Tok::LParen, "'('");
+    MemberRef ref = parseMemberRef(true);
+    s->declType = ref.type;
+    s->structName = ref.structName;
+    s->field = ref.field;
+    expect(Tok::Comma, "','");
+    s->index = parseExpr();
+    expect(Tok::Comma, "','");
+    s->expr = parseExpr();
+    expect(Tok::RParen, "')'");
+    expect(Tok::Semi, "';'");
+    return s;
+  }
+
+  StmtPtr parsePtrCopy() {
+    StmtPtr s = makeStmt(StmtKind::PtrCopy, advance().loc);
+    expect(Tok::LParen, "'('");
+    s->structName = expect(Tok::Ident, "a struct name").text;
+    expect(Tok::Comma, "','");
+    s->index = parseExpr();
+    expect(Tok::Comma, "','");
+    s->expr = parseExpr();
+    expect(Tok::RParen, "')'");
+    expect(Tok::Semi, "';'");
+    return s;
+  }
+
+  ExprPtr parsePtrIntrinsic(ExprKind kind, size_t operandCount) {
+    ExprPtr e = makeExpr(kind, advance().loc);
+    expect(Tok::LParen, "'('");
+    MemberRef ref = parseMemberRef(kind == ExprKind::PtrLoad);
+    e->castTo = ref.type;
+    e->structName = ref.structName;
+    e->field = ref.field;
+    for (size_t i = 0; i < operandCount; ++i) {
+      expect(Tok::Comma, "','");
+      e->operands.push_back(parseExpr());
+    }
+    expect(Tok::RParen, "')'");
+    return e;
+  }
+
+  ExprPtr parseIndirectCall() {
+    ExprPtr e = makeExpr(ExprKind::CallPtr, advance().loc);
+    expect(Tok::LParen, "'('");
+    e->castTo = parseType(true);
+    expect(Tok::Comma, "','");
+    e->operands.push_back(parseExpr());
+    while (match(Tok::Comma)) e->operands.push_back(parseExpr());
+    expect(Tok::RParen, "')'");
+    return e;
+  }
+
+  uint32_t parseArrayLength() {
+    const Token& token = expect(Tok::Int, "an array length");
+    if (token.type) fail(token, "an array length cannot have a type suffix");
+    if (token.magnitude == 0 || token.magnitude > kMaxArrayLength) {
+      fail(token, "array length must be between 1 and " + std::to_string(kMaxArrayLength));
+    }
+    return static_cast<uint32_t>(token.magnitude);
+  }
+
+  ExprPtr parseIndexSuffix() {
+    expect(Tok::LBracket, "'['");
+    ExprPtr index = parseExpr();
+    expect(Tok::RBracket, "']'");
+    return index;
+  }
+
+  StmtPtr parseAssignField() {
+    const Token& name = advance();
+    advance();
+    StmtPtr s = makeStmt(StmtKind::AssignField, name.loc);
+    s->name = name.text;
+    s->field = expect(Tok::Ident, "a field name").text;
+    expect(Tok::Assign, "'='");
+    s->expr = parseExpr();
+    expect(Tok::Semi, "';'");
+    return s;
+  }
+
+  StmtPtr parseAssignIndex() {
+    const Token& name = advance();
+    StmtPtr s = makeStmt(StmtKind::AssignIndex, name.loc);
+    s->name = name.text;
+    s->index = parseIndexSuffix();
+    if (match(Tok::Dot)) {
+      s->kind = StmtKind::AssignField;
+      s->field = expect(Tok::Ident, "a field name").text;
+    }
     expect(Tok::Assign, "'='");
     s->expr = parseExpr();
     expect(Tok::Semi, "';'");
@@ -222,7 +412,7 @@ class Parser {
   StmtPtr parseCallStmt() {
     StmtPtr s = makeStmt(StmtKind::Call, peek().loc);
     s->expr = parseExpr();
-    if (s->expr->kind != ExprKind::Call) throw CompileError(Category::Syntax, s->loc, "expression statements must be function calls");
+    if (s->expr->kind != ExprKind::Call && s->expr->kind != ExprKind::CallPtr) throw CompileError(Category::Syntax, s->loc, "expression statements must be function calls");
     expect(Tok::Semi, "';'");
     return s;
   }
@@ -298,9 +488,9 @@ class Parser {
 
   ExprPtr parseUnary() {
     const Token& token = peek();
-    if (token.kind == Tok::Minus && peek(1).kind == Tok::Int) {
+    if (token.kind == Tok::Minus && (peek(1).kind == Tok::Int || peek(1).kind == Tok::Float)) {
       advance();
-      ExprPtr literal = parseIntLiteral();
+      ExprPtr literal = peek().kind == Tok::Int ? parseIntLiteral() : parseFloatLiteral();
       literal->negative = true;
       literal->loc = token.loc;
       return literal;
@@ -309,12 +499,30 @@ class Parser {
     if (token.kind == Tok::Minus) kind = UnaryKind::Neg;
     if (token.kind == Tok::Bang) kind = UnaryKind::Not;
     if (token.kind == Tok::Tilde) kind = UnaryKind::BitNot;
+    if (token.kind == Tok::Amp) return parseAddressOf();
     if (!kind) return parsePrimary();
     DepthGuard guard(*this, token);
     advance();
     ExprPtr e = makeExpr(ExprKind::Unary, token.loc);
     e->unary = *kind;
     e->operands.push_back(parseUnary());
+    return e;
+  }
+
+  ExprPtr makeExprAdvancing(ExprKind kind) { return makeExpr(kind, advance().loc); }
+
+  ExprPtr parseAddressOf() {
+    Loc loc = advance().loc;
+    const std::string& name = expect(Tok::Ident, "a variable name").text;
+    if (peek().kind == Tok::LBracket) {
+      ExprPtr e = makeExpr(ExprKind::AddrOf, loc);
+      e->name = name;
+      e->operands.push_back(parseIndexSuffix());
+      return e;
+    }
+    ExprPtr e = makeExpr(ExprKind::FieldAddr, loc);
+    e->name = name;
+    if (match(Tok::Dot)) e->field = expect(Tok::Ident, "a field name").text;
     return e;
   }
 
@@ -327,10 +535,19 @@ class Parser {
     return e;
   }
 
+  ExprPtr parseFloatLiteral() {
+    const Token& token = advance();
+    ExprPtr e = makeExpr(ExprKind::FloatLit, token.loc);
+    e->suffix = token.type;
+    e->name = token.text;
+    return e;
+  }
+
   ExprPtr parsePrimary() {
     const Token& token = peek();
     switch (token.kind) {
       case Tok::Int: return parseIntLiteral();
+      case Tok::Float: return parseFloatLiteral();
       case Tok::KwTrue:
       case Tok::KwFalse: {
         ExprPtr e = makeExpr(ExprKind::BoolLit, token.loc);
@@ -338,8 +555,35 @@ class Parser {
         advance();
         return e;
       }
+      case Tok::Str: {
+        ExprPtr e = makeExpr(ExprKind::StrLit, token.loc);
+        e->name = token.text;
+        advance();
+        return e;
+      }
+      case Tok::KwNull: return makeExprAdvancing(ExprKind::NullLit);
+      case Tok::KwLoad: return parsePtrIntrinsic(ExprKind::PtrLoad, 1);
+      case Tok::KwPadd: return parsePtrIntrinsic(ExprKind::PtrAdd, 2);
+      case Tok::KwSizeof: return parsePtrIntrinsic(ExprKind::SizeOf, 0);
+      case Tok::KwCallPtr: return parseIndirectCall();
       case Tok::Ident: {
         advance();
+        if (peek().kind == Tok::Dot) {
+          advance();
+          ExprPtr e = makeExpr(ExprKind::Field, token.loc);
+          e->name = token.text;
+          e->field = expect(Tok::Ident, "a field name").text;
+          return e;
+        }
+        if (peek().kind == Tok::LBracket) {
+          ExprPtr index = parseIndexSuffix();
+          bool member = match(Tok::Dot);
+          ExprPtr e = makeExpr(member ? ExprKind::Field : ExprKind::Index, token.loc);
+          e->name = token.text;
+          if (member) e->field = expect(Tok::Ident, "a field name").text;
+          e->operands.push_back(std::move(index));
+          return e;
+        }
         if (peek().kind != Tok::LParen) {
           ExprPtr e = makeExpr(ExprKind::Ident, token.loc);
           e->name = token.text;

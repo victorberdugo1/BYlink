@@ -514,6 +514,7 @@ int main(){
   return o.str();
 }
 
+#if !defined(_WIN32)
 std::vector<std::string> splitFlags(const std::string& text) {
   std::istringstream in(text);
   std::vector<std::string> out;
@@ -521,6 +522,7 @@ std::vector<std::string> splitFlags(const std::string& text) {
   while (in >> word) out.push_back(std::move(word));
   return out;
 }
+#endif
 
 class TempFile {
  public:

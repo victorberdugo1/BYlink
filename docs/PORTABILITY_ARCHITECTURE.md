@@ -31,7 +31,7 @@ The host runs `bylc`. The target is what the output is for. They are separate: `
 - Integers `i8 i16 i32 i64 u8 u16 u32 u64`, `bool`, `void`. Fixed widths on every target.
 - Arithmetic wraps modulo 2^width. Division and remainder by zero, and signed `MIN / -1`, trap. Both are refused by the constant evaluator (it returns no value instead of folding) and guarded explicitly in the emitted code, so the behaviour does not depend on LLVM undefined behaviour.
 - Casts sign-extend from signed sources, zero-extend from unsigned sources and `bool`, and truncate when narrowing.
-- No pointers, floats or aggregates exist, so pointer width, struct layout and floating-point modes do not yet affect semantics. Introducing pointers will require a defined pointer model (**Designed**, see ROADMAP).
+- Pointers are opaque (`ptr`) and observable only through casts to `u64`, so pointer width does not affect semantics; no aggregates exist yet. Floats are IEEE 754 binary32/binary64 with explicit saturating float-to-integer casts, so they are target independent. Introducing pointers will require a defined pointer model (**Designed**, see ROADMAP).
 - Endianness cannot be observed by any current program. All registry targets are little-endian.
 
 ## Target-dependent observables (documented)

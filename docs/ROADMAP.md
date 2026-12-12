@@ -7,7 +7,7 @@ Done (portability, phases 0 to 4): audit, `.byb` specification and hardening, ta
 Next, in order:
 
 1. Multiple diagnostics per run and machine-readable diagnostics.
-2. Shifts, `u8`-`u64` intrinsics, console output through a system interface.
+2. `u8`-`u64` intrinsics, console output through a system interface (shifts and `extern fn` are done).
 3. Pointers, arrays and structs with a defined memory model.
 4. Store/load promotion in the IR optimizer; inlining.
 5. Benchmark suite against C, C++ and Rust with recorded methodology.

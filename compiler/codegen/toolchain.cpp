@@ -28,6 +28,7 @@ std::vector<std::string> backendCommand(const std::string& clang, const TargetCo
   argv.push_back(llvmPath);
   argv.push_back("-o");
   argv.push_back(outputPath);
+  if (artifact == Artifact::Executable && config.target.os == Os::Linux) argv.push_back("-lm");
   return argv;
 }
 

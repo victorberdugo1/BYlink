@@ -8,7 +8,7 @@
 
 namespace bylink::ai {
 
-inline constexpr uint8_t kBybVersion = 0;
+inline constexpr uint8_t kBybVersion = 9;
 
 std::string encodeBinary(const ir::Module& module);
 ir::Module decodeBinary(const std::string& bytes);

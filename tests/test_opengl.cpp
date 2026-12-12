@@ -1,6 +1,7 @@
 #include "harness.h"
 #include "opengl/bygl.h"
 #include "common/diagnostic.h"
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 
@@ -231,4 +232,18 @@ TEST(bygl2_llm_prompt_contract_matches_parser) {
     (void)bylink::opengl::compileToCpp("bygl 2\nwindow 640 480 T\nvar min 0\nupdate\nset min add min 1\ndraw\nrun\n");
     CHECK(false);
   } catch (const CompileError& e) { CHECK(e.category() == bylink::Category::Syntax); }
+}
+
+TEST(bygl2_llm_prompt_example_compiles) {
+  std::ifstream in(std::string(BYLINK_EXAMPLES_DIR) + "/../docs/LLM_BYGL_PROMPT.txt", std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+  CHECK(!text.empty());
+  CHECK(std::count(text.begin(), text.end(), '{') == 2);
+  CHECK(text.find("REQUEST: {{REQUEST}}") != std::string::npos);
+  const size_t begin = text.find("\nbygl 2\nwindow 640 480");
+  const size_t end = text.find("\nrun\n", begin);
+  CHECK(begin != std::string::npos && end != std::string::npos);
+  const std::string example = text.substr(begin + 1, end + 5 - (begin + 1));
+  CHECK(bylink::opengl::compileToCpp(example).find("rectDraw(") != std::string::npos);
 }
